@@ -221,7 +221,6 @@ cctv-search/
 │   ├── query/                  # Query planner, per-requirement scoring, VLM verification, de-duplication
 │   ├── scale/                  # Batch embedding & cluster scaling utilities
 │   ├── sr/                     # BasicVSR++ super-resolution (model + enhance)
-│   ├── ui/                     # Alternative Gradio interface
 │   └── vehicle/                # Vehicle re-ID (reid.py), fine-tuned embeddings (embed_ft.py)
 ├── training/                   # Model Training Modules
 │   ├── clip_finetune.py        # Shared CLIP InfoNCE fine-tuning loop
