@@ -425,6 +425,9 @@ button { cursor: pointer; }
     <span class="sep opt"></span><span class="opt"><b id="sys-events">–</b> scenes</span>
     <span class="sep opt"></span><span class="opt"><b id="sys-hw">–</b></span>
   </div>
+  <button class="btn" id="wc-open" title="Live Webcam Gait Recognition Demo">
+    <svg class="icon"><use href="#i-cam"/></svg><span>Live Gait</span>
+  </button>
   <button class="btn" id="ev-open" title="Pinned evidence">
     <svg class="icon"><use href="#i-pin"/></svg><span>Evidence</span><span class="count-badge zero" id="ev-count">0</span>
   </button>
@@ -497,6 +500,74 @@ button { cursor: pointer; }
     </div>
   </div>
   <div class="dr-body" id="ev-body"></div>
+</aside>
+
+<!-- live webcam gait demo drawer -->
+<aside class="drawer" id="wcdrawer" role="dialog" aria-modal="true" aria-labelledby="wc-title" style="width:min(760px,100vw)">
+  <div class="dr-head">
+    <h3 id="wc-title"><svg class="icon"><use href="#i-cam"/></svg><span>Live Webcam Gait Recognition</span></h3>
+    <div class="nav-btns">
+      <button class="btn sm primary" id="wc-start">Start Camera</button>
+      <button class="btn sm" id="wc-stop" hidden>Stop</button>
+      <button class="btn sm" id="wc-reset">Reset IDs</button>
+      <button class="btn icon-only ghost" id="wc-close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+  </div>
+  <div class="dr-body" id="wc-body" style="display:flex; flex-direction:column; gap:14px;">
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+      <label class="field" style="flex:1; min-width:220px;">
+        Demo Mode
+        <select class="select" id="wc-mode">
+          <option value="any">Appearance + Gait (Fused CLIP + DeepGaitV2)</option>
+          <option value="cloth_change">Gait Only (Clothing-Invariant DeepGaitV2)</option>
+        </select>
+      </label>
+      <label class="field" style="min-width:150px;" title="Lower = stricter (fewer false matches); Higher = looser">
+        Strictness (<span id="wc-thresh-val">0.60</span>)
+        <input id="wc-thresh" type="range" min="0.25" max="0.90" step="0.02" value="0.60" style="width:130px;">
+      </label>
+      <label class="field" style="min-width:150px;">
+        Workflow
+        <select class="select" id="wc-workflow">
+          <option value="auto">Auto (Enroll + Match)</option>
+          <option value="enroll">Enroll Next Walk Only</option>
+          <option value="recognize">Recognize Only (No Phantom IDs)</option>
+        </select>
+      </label>
+      <button class="btn sm" id="wc-calibrate" title="Auto-compute threshold from 2+ enrolled people">Calibrate</button>
+      <label class="field" style="min-width:120px;">
+        Camera
+        <select class="select" id="wc-cam">
+          <option value="0">Cam 0 (Default)</option>
+          <option value="1">Cam 1 (External)</option>
+          <option value="2">Cam 2</option>
+        </select>
+      </label>
+      <label class="field" style="min-width:160px;">
+        Next Person Name
+        <input id="wc-next-name" type="text" placeholder="e.g. Yash (optional)" style="padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); font-size:12.5px;">
+      </label>
+      <span id="wc-status" style="font-size:12.5px; color:var(--muted);">Idle</span>
+    </div>
+    <div id="wc-alert" style="padding:12px 16px; border-radius:10px; border:1px solid var(--line); background:rgba(255,255,255,0.03); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+      <div>
+        <div id="wc-alert-title" style="font-weight:800; font-size:15px;">Ready for Live Gait Demo</div>
+        <div id="wc-alert-sub" style="font-size:12.5px; color:var(--muted); margin-top:2px;">Start the camera and walk across in full view to enroll or re-identify.</div>
+      </div>
+      <span id="wc-alert-badge" style="font-size:11.5px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(255,255,255,0.08); color:var(--muted);">IDLE</span>
+    </div>
+    <div id="wc-roster" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
+    <div style="background:#0b0e14; border-radius:10px; overflow:hidden; border:1px solid var(--line); min-height:280px; display:flex; align-items:center; justify-content:center;">
+      <img id="wc-stream" alt="Live webcam gait stream" style="width:100%; max-height:420px; object-fit:contain; display:none;">
+      <div id="wc-placeholder" style="color:var(--muted); font-size:13px; padding:32px; text-align:center;">
+        Click <b>Start Camera</b> and walk full-body across the webcam (2–3 seconds) to capture gait and enroll/match IDs.
+      </div>
+    </div>
+    <div>
+      <div style="font-size:12.5px; font-weight:600; margin-bottom:8px; color:var(--muted);">LIVE IDENTITY &amp; SILHOUETTE LOG</div>
+      <div id="wc-events" style="display:flex; flex-direction:column; gap:8px;"></div>
+    </div>
+  </div>
 </aside>
 
 <div class="toast" id="toast" role="status"></div>
@@ -1261,6 +1332,199 @@ async function initStatus() {
   };
   poll();
 }
+
+/* ============================================================ live webcam gait demo */
+let wcPollTimer = null;
+function openWcDrawer() {
+  $("#wcdrawer").classList.add("open");
+  $("#scrim").classList.add("open");
+  pollWcEvents();
+  if (!wcPollTimer) wcPollTimer = setInterval(pollWcEvents, 1200);
+}
+function closeWcDrawer() {
+  $("#wcdrawer").classList.remove("open");
+  if (!$("#drawer").classList.contains("open") && !$("#evdrawer").classList.contains("open")) {
+    $("#scrim").classList.remove("open");
+  }
+  if (wcPollTimer) { clearInterval(wcPollTimer); wcPollTimer = null; }
+}
+async function pollWcEvents() {
+  try {
+    const st = await api("/api/webcam/events");
+    $("#wc-status").textContent = st.error ? `Error: ${st.error}` : `${st.status} (${st.accel || "cpu"}) · ${st.enrolled_count} ID(s) enrolled`;
+    if ($("#wc-workflow") && st.workflow) $("#wc-workflow").value = st.workflow;
+    if ($("#wc-thresh") && st.gait_dist_threshold != null) {
+      $("#wc-thresh").value = st.gait_dist_threshold;
+      $("#wc-thresh-val").textContent = st.gait_dist_threshold;
+    }
+    $("#wc-start").hidden = !!st.running;
+    $("#wc-stop").hidden = !st.running;
+    const img = $("#wc-stream"), ph = $("#wc-placeholder");
+    if (st.running) {
+      if (img.style.display === "none") {
+        img.src = `/api/webcam/stream?t=${Date.now()}`;
+        img.style.display = "block";
+        ph.style.display = "none";
+      }
+    } else {
+      img.style.display = "none";
+      img.removeAttribute("src");
+      ph.style.display = "block";
+    }
+    const alertBox = $("#wc-alert");
+    const alertTitle = $("#wc-alert-title");
+    const alertSub = $("#wc-alert-sub");
+    const alertBadge = $("#wc-alert-badge");
+    const evs = st.events || [];
+    if (st.recording) {
+      alertBox.style.background = "rgba(245,158,11,0.16)";
+      alertBox.style.borderColor = "rgba(245,158,11,0.55)";
+      alertTitle.style.color = "#f59e0b";
+      alertTitle.textContent = st.workflow === "recognize"
+        ? `IDENTIFYING GAIT: Track #${st.recording.track_id}`
+        : `ADDING NEW GAIT: Focusing on Track #${st.recording.track_id}`;
+      alertSub.textContent = st.workflow === "recognize"
+        ? `Scanning gait signature (${st.recording.frames}/${st.recording.target} frames)...`
+        : `Recording gait signature (${st.recording.frames}/${st.recording.target} frames) — other people ignored until complete.`;
+      alertBadge.style.background = "#f59e0b";
+      alertBadge.style.color = "#111";
+      alertBadge.textContent = st.workflow === "recognize" ? "SCANNING" : "RECORDING";
+    } else if (evs.length) {
+      const top = evs[0];
+      if (top.returning) {
+        alertBox.style.background = "rgba(46,157,79,0.16)";
+        alertBox.style.borderColor = "rgba(46,157,79,0.55)";
+        alertTitle.style.color = "#2e9d4f";
+        alertTitle.textContent = `RE-ID MATCHED: ${top.label}`;
+        alertSub.textContent = `${top.message} · Gait similarity: ${Math.round((top.gait_similarity || 0) * 100)}% (${top.n_clean_frames} frames)`;
+        alertBadge.style.background = "#2e9d4f";
+        alertBadge.style.color = "#fff";
+        alertBadge.textContent = `VISIT #${top.visit_count}`;
+      } else if (top.unknown) {
+        alertBox.style.background = "rgba(229,57,53,0.14)";
+        alertBox.style.borderColor = "rgba(229,57,53,0.45)";
+        alertTitle.style.color = "#e53935";
+        alertTitle.textContent = "UNKNOWN VISITOR";
+        alertSub.textContent = `${top.message}${top.gait_distance != null ? ` · Nearest (${top.closest_label}): ${top.gait_distance}` : ""}`;
+        alertBadge.style.background = "#e53935";
+        alertBadge.style.color = "#fff";
+        alertBadge.textContent = "UNKNOWN";
+      } else {
+        alertBox.style.background = "rgba(30,102,245,0.14)";
+        alertBox.style.borderColor = "rgba(30,102,245,0.50)";
+        alertTitle.style.color = "#4f8cff";
+        alertTitle.textContent = `NEW PERSON ENROLLED: ${top.label}`;
+        alertSub.textContent = `Gait signature captured from ${top.n_clean_frames} clean silhouettes. Walk across again to test Re-ID.`;
+        alertBadge.style.background = "#1e66f5";
+        alertBadge.style.color = "#fff";
+        alertBadge.textContent = "NEW ID";
+      }
+    } else {
+      alertBox.style.background = "rgba(255,255,255,0.03)";
+      alertBox.style.borderColor = "var(--line)";
+      alertTitle.style.color = "var(--text)";
+      alertTitle.textContent = st.running ? "Tracking Active — Walk Across Camera" : "Ready for Live Gait Demo";
+      alertSub.textContent = st.running ? "Buffering full-body frames to extract DeepGaitV2 silhouettes..." : "Click Start Camera and walk across in full view.";
+      alertBadge.style.background = "rgba(255,255,255,0.08)";
+      alertBadge.style.color = "var(--muted)";
+      alertBadge.textContent = st.running ? "SCANNING" : "IDLE";
+    }
+    const roster = $("#wc-roster");
+    const enrolled = st.enrolled || [];
+    const activePid = evs.length ? evs[0].person_id : null;
+    roster.replaceChildren(...enrolled.map(p => {
+      const isHot = p.person_id === activePid;
+      return h("button", {
+        type: "button",
+        title: "Click to rename this person",
+        onclick: async () => {
+          const nm = prompt(`Enter name for ${p.label}:`, p.label);
+          if (nm && nm.trim()) {
+            await fetch(`/api/webcam/rename?person_id=${p.person_id}&name=${encodeURIComponent(nm.trim())}`, { method: "POST" });
+            pollWcEvents();
+            toast(`Renamed to ${nm.trim()}`);
+          }
+        },
+        style: `cursor:pointer; padding:6px 10px; border-radius:8px; font-size:12px; font-weight:600; color:var(--text); border:1px solid ${isHot ? "#2e9d4f" : "var(--line)"}; background:${isHot ? "rgba(46,157,79,0.12)" : "rgba(255,255,255,0.02)"}; display:flex; align-items:center; gap:6px;`
+      },
+        h("span", {}, p.label),
+        h("span", { style: "color:var(--muted); font-weight:400;" }, `· ${p.visit_count}x ✎`)
+      );
+    }));
+    const list = $("#wc-events");
+    if (!evs.length) {
+      list.replaceChildren(h("div", { style: "font-size:12.5px; color:var(--muted);" }, "No crossings captured yet in this session."));
+      return;
+    }
+    list.replaceChildren(...evs.map(ev => {
+      const badgeStyle = ev.returning
+        ? "background:rgba(46,157,79,0.16); color:#2e9d4f; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700;"
+        : "background:rgba(30,102,245,0.16); color:#4f8cff; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700;";
+      const meta = [
+        `Visits: ${ev.visit_count}`,
+        `Clean frames: ${ev.n_clean_frames}`,
+        ev.gait_distance != null ? `${ev.closest_label ? `Nearest (${ev.closest_label}) ` : ""}Gait dist: ${ev.gait_distance}` : null,
+        ev.appearance_similarity != null ? `App sim: ${ev.appearance_similarity}` : null,
+      ].filter(Boolean).join(" · ");
+      return h("div", { style: "border:1px solid var(--line); border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:6px;" },
+        h("div", { style: "display:flex; justify-content:space-between; align-items:center; gap:8px;" },
+          h("div", { style: "font-weight:700; font-size:13.5px;" }, ev.message),
+          h("span", { style: badgeStyle }, ev.returning ? "RETURNING" : "NEW")
+        ),
+        h("div", { style: "font-size:12px; color:var(--muted); font-family:var(--mono, monospace);" }, meta),
+        ev.silhouette_strip ? h("img", { src: ev.silhouette_strip, alt: "Gait silhouettes", style: "height:48px; width:auto; max-width:100%; object-fit:contain; align-self:flex-start; border-radius:4px; background:#000;" }) : null
+      );
+    }));
+  } catch (e) { /* ignore transient poll errors */ }
+}
+$("#wc-open").addEventListener("click", openWcDrawer);
+$("#wc-close").addEventListener("click", closeWcDrawer);
+$("#scrim").addEventListener("click", closeWcDrawer);
+$("#wc-start").addEventListener("click", async () => {
+  const mode = $("#wc-mode").value;
+  const camIdx = $("#wc-cam") ? $("#wc-cam").value : "0";
+  const nn = $("#wc-next-name") ? $("#wc-next-name").value.trim() : "";
+  if (nn) await fetch(`/api/webcam/next_name?name=${encodeURIComponent(nn)}`, { method: "POST" });
+  await fetch(`/api/webcam/start?mode=${encodeURIComponent(mode)}&camera_index=${encodeURIComponent(camIdx)}`, { method: "POST" });
+  pollWcEvents();
+});
+$("#wc-next-name").addEventListener("change", async (e) => {
+  await fetch(`/api/webcam/next_name?name=${encodeURIComponent(e.target.value.trim())}`, { method: "POST" });
+  if (e.target.value.trim()) toast(`Next new person will be named "${e.target.value.trim()}"`);
+});
+$("#wc-stop").addEventListener("click", async () => {
+  await fetch("/api/webcam/stop", { method: "POST" });
+  pollWcEvents();
+});
+$("#wc-reset").addEventListener("click", async () => {
+  await fetch("/api/webcam/reset", { method: "POST" });
+  pollWcEvents();
+  toast("Webcam session IDs reset");
+});
+$("#wc-mode").addEventListener("change", async (e) => {
+  await fetch(`/api/webcam/mode?mode=${encodeURIComponent(e.target.value)}`, { method: "POST" });
+  toast(`Switched demo mode to ${e.target.value === "cloth_change" ? "Gait Only" : "Appearance + Gait"}`);
+});
+$("#wc-thresh").addEventListener("input", (e) => {
+  $("#wc-thresh-val").textContent = e.target.value;
+});
+$("#wc-thresh").addEventListener("change", async (e) => {
+  const v = e.target.value;
+  await fetch(`/api/webcam/threshold?gait_dist=${encodeURIComponent(v)}`, { method: "POST" });
+  toast(`Gait distance threshold set to ${v}`);
+});
+$("#wc-workflow").addEventListener("change", async (e) => {
+  const wf = e.target.value;
+  const nn = $("#wc-next-name") ? $("#wc-next-name").value.trim() : "";
+  await fetch(`/api/webcam/workflow?workflow=${encodeURIComponent(wf)}&name=${encodeURIComponent(nn)}`, { method: "POST" });
+  toast(`Workflow set to ${wf}`);
+});
+$("#wc-calibrate").addEventListener("click", async () => {
+  const res = await fetch("/api/webcam/calibrate", { method: "POST" });
+  const data = await res.json();
+  toast(data.calibrated ? `Calibrated threshold to ${data.gait_dist_threshold}` : (data.reason || "Calibration skipped"));
+  pollWcEvents();
+});
 
 /* ============================================================ boot */
 evCount();

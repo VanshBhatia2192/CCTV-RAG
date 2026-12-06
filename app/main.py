@@ -662,6 +662,112 @@ def reid_api(tid: int, mode: str = "any", k: int = 12, full_body: bool = True, u
     return dict(query=query, mode=mode, w_appearance=res["w_appearance"], note=res["note"], full_body_filter=full_body, results=cards)
 
 
+@app.post("/api/webcam/start")
+def webcam_start(mode: str = "cloth_change", camera_index: int = 0, gait_threshold: float | None = None):
+    from src.gait.live_webcam import get_session, VALID_MODES
+    if mode not in VALID_MODES:
+        raise HTTPException(400, f"mode must be one of {VALID_MODES}")
+    sess = get_session()
+    if gait_threshold is not None:
+        sess.gait_dist_threshold = float(gait_threshold)
+    sess.start(source=camera_index, mode=mode)
+    return sess.status()
+
+
+@app.post("/api/webcam/stop")
+def webcam_stop():
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    sess.stop()
+    return sess.status()
+
+
+@app.post("/api/webcam/reset")
+def webcam_reset():
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    sess.reset()
+    return sess.status()
+
+
+@app.post("/api/webcam/mode")
+def webcam_mode(mode: str):
+    from src.gait.live_webcam import get_session, VALID_MODES
+    if mode not in VALID_MODES:
+        raise HTTPException(400, f"mode must be one of {VALID_MODES}")
+    sess = get_session()
+    sess.set_mode(mode)
+    return sess.status()
+
+
+@app.post("/api/webcam/threshold")
+def webcam_threshold(gait_dist: float | None = None, fused_score: float | None = None):
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    if gait_dist is not None:
+        sess.gait_dist_threshold = max(0.15, min(1.20, float(gait_dist)))
+    if fused_score is not None:
+        sess.fused_score_threshold = max(0.50, min(0.98, float(fused_score)))
+    return sess.status()
+
+
+@app.post("/api/webcam/workflow")
+def webcam_workflow(workflow: str, name: str | None = None):
+    from src.gait.live_webcam import get_session, VALID_WORKFLOWS
+    if workflow not in VALID_WORKFLOWS:
+        raise HTTPException(400, f"workflow must be one of {VALID_WORKFLOWS}")
+    sess = get_session()
+    sess.set_workflow(workflow, name=name)
+    return sess.status()
+
+
+@app.post("/api/webcam/calibrate")
+def webcam_calibrate():
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    res = sess.calibrate()
+    return {**res, "status_info": sess.status()}
+
+
+@app.post("/api/webcam/next_name")
+def webcam_next_name(name: str = ""):
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    sess.set_next_name(name)
+    return sess.status()
+
+
+@app.post("/api/webcam/rename")
+def webcam_rename(person_id: int, name: str):
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+    res = sess.rename_person(person_id, name)
+    if res is None:
+        raise HTTPException(404, f"Person #{person_id} not found or empty name")
+    return sess.status()
+
+
+@app.get("/api/webcam/events")
+def webcam_events():
+    from src.gait.live_webcam import get_session
+    return get_session().status()
+
+
+@app.get("/api/webcam/stream")
+def webcam_stream():
+    from src.gait.live_webcam import get_session
+    sess = get_session()
+
+    def gen():
+        while sess._running:
+            jpg = sess.latest_frame_jpeg()
+            if jpg is not None:
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            time.sleep(0.06)
+
+    return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
 @app.get("/")
 def index():
     # revalidate every load so a redeployed UI is never served stale from the browser cache
@@ -770,3 +876,13 @@ def preload_all_models():
 @app.on_event("startup")
 def warm():
     preload_all_models()
+
+
+@app.on_event("shutdown")
+def shutdown_webcam():
+    try:
+        from src.gait.live_webcam import _SESSION
+        if _SESSION is not None:
+            _SESSION.stop()
+    except Exception:
+        pass
