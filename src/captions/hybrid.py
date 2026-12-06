@@ -1,4 +1,5 @@
-import re
+import json, re
+from pathlib import Path
 import torch
 from src.common import clip
 from src.incident import embed as iembed
@@ -58,22 +59,39 @@ FT_MODELS = {
     "vehicle": ("models/finetuned/vehicle/clip_vehicle.pt", "vehicle_ft"),
 }
 
+def mode_for(kind):
+    """hybrid_ft when a fine-tuned CLIP checkpoint exists for this kind, else hybrid (base CLIP)."""
+    ckpt = FT_MODELS.get(kind, (None,))[0]
+    return "hybrid_ft" if ckpt and Path(ckpt).exists() else "hybrid"
+
+def fusion_weights(kind):
+    """Tuned (visual, text, bm25) RRF weights from configs/fusion.json."""
+    p = Path("configs/fusion.json")
+    w = json.load(open(p)).get(kind) if p.exists() else None
+    return tuple(w) if w else (1.0, 1.0, 1.0)
+
+def ft_model(kind):
+    """(model, tokenizer, device) of the fine-tuned CLIP for person / vehicle, loaded once; None if no checkpoint."""
+    ckpt = FT_MODELS.get(kind, (None, None))[0]
+    if not ckpt or not Path(ckpt).exists():
+        return None
+    if kind not in _ft:
+        from src.person import t2p
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        m, tok = t2p.load(ckpt, dev)
+        _ft[kind] = (m.eval(), tok, dev)
+    return _ft[kind]
+
 def _visual_ft(kind, text, k, where, ids=None):
-    from pathlib import Path
-    ckpt_path, coll = FT_MODELS.get(kind, (None, None))
-    if not ckpt_path or not Path(ckpt_path).exists():
+    ft = ft_model(kind)
+    if ft is None:
         return _visual(kind, text, k, where, ids)
     from src.person import t2p
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    if kind not in _ft:
-        m, tok = t2p.load(str(ckpt_path), dev)
-        m.eval()
-        _ft[kind] = (m, tok)
-    m, tok = _ft[kind]
+    m, tok, dev = ft
     with torch.no_grad():
         f = t2p.txt_feat(m, tok, [text], dev)
         v = torch.nn.functional.normalize(f.float(), dim=-1)[0].cpu().numpy()
-    return [(h.id, h.score, h.payload) for h in vector_db.search(coll, v.tolist(), k, where, ids)]
+    return [(h.id, h.score, h.payload) for h in vector_db.search(FT_MODELS[kind][1], v.tolist(), k, where, ids)]
 
 _MOT = {}
 RUN_WORDS = {"running", "runs", "run", "jogging", "sprinting"}

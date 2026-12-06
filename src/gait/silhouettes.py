@@ -1,4 +1,4 @@
-import random, sys
+import random
 from pathlib import Path
 import cv2, numpy as np
 

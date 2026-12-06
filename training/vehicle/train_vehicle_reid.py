@@ -1,8 +1,8 @@
-"""Fine-tune CLIP for Multi-Camera Vehicle Re-Identification on the AI City / CityFlow dataset.
-Combines:
-1. Cross-Camera Identity Contrastive Loss (Image-to-Image): pulls different views of the same vehicle together.
-2. Cross-Modal InfoNCE Loss (Image-to-Text): preserves text-query search alignment.
-Evaluates multi-camera Rank-1, Rank-5, Rank-10, and mAP on held-out validation scene.
+"""Fine-tune CLIP for cross-camera vehicle re-identification on CityFlow (AI City 2022 track 1).
+
+Loss = image-to-image contrastive loss (two views of the same vehicle, preferably from different cameras, pulled
+together) + image-to-text contrastive loss (keeps text search working). Rank-1/5/10 and mAP are measured on a
+held-out scene (S02) after every epoch and the best epoch is kept.
 """
 
 import argparse
@@ -27,12 +27,22 @@ from src.person import t2p
 RX = re.compile(r"^\./?(?P<split>[^/]+)/(?P<scene>S\d+)/(?P<cam>c\d+)/img1/(?P<f>\d+)\.jpg$")
 
 
+def prep(arr, dev):
+    """uint8 crops (N, H, W, 3) -> normalised CLIP input tensor."""
+    return (torch.from_numpy(arr).to(dev).permute(0, 3, 1, 2).float() / 255 - t2p.MEAN.to(dev)) / t2p.STD.to(dev)
+
+
+def contrastive_loss(sim, labels):
+    """Symmetric InfoNCE over a similarity matrix whose diagonal holds the positive pairs."""
+    return (F.cross_entropy(sim, labels) + F.cross_entropy(sim.T, labels)) / 2
+
+
 def build_identity_mapping(manifest_path, gt_glob, tracks_json_path):
-    """Map every track in manifest.json to official multi-camera ground truth vehicle identity."""
+    """Match every cropped track to its ground-truth vehicle identity (scene_id) by its first frame and box corner."""
     gt_map = {}
     for path in glob.glob(gt_glob):
         parts = path.split(os.sep)
-        # expected: .../AICity22_Track1_MTMC_Tracking/<split>/<scene>/<cam>/gt/gt.txt
+        # .../AICity22_Track1_MTMC_Tracking/<split>/<scene>/<cam>/gt/gt.txt
         scene, cam = parts[-4], parts[-3]
         with open(path) as f:
             for line in f:
@@ -66,19 +76,15 @@ def build_identity_mapping(manifest_path, gt_glob, tracks_json_path):
 
 
 def evaluate_reid(model, imgs, query_keys, gallery_keys, manifest, track_to_vid, dev):
-    """Evaluate cross-camera vehicle Re-ID: CMC (Rank-1, 5, 10) and mAP."""
+    """Cross-camera re-ID (gallery items from the query's camera are ignored): Rank-1/5/10 and mAP, in %."""
     model.eval()
 
     def get_feats(keys):
         feats = []
         for k in keys:
-            arr = imgs[k]
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(dev == "cuda")):
-                x = (torch.from_numpy(arr).to(dev).permute(0, 3, 1, 2).float() / 255 - t2p.MEAN.to(dev)) / t2p.STD.to(dev)
-                f = t2p.img_feat(model, x)
-                f_norm = F.normalize(f.float(), dim=-1).mean(0)
-                f_norm = F.normalize(f_norm, dim=0)
-                feats.append(f_norm.cpu())
+                f = F.normalize(t2p.img_feat(model, prep(imgs[k], dev)).float(), dim=-1).mean(0)
+                feats.append(F.normalize(f, dim=0).cpu())
         return torch.stack(feats)
 
     q_feats = get_feats(query_keys)
@@ -97,7 +103,6 @@ def evaluate_reid(model, imgs, query_keys, gallery_keys, manifest, track_to_vid,
         q_cam = q_cams[qi]
         row_sim = sims[qi].copy()
 
-        # Cross-camera Re-ID protocol: mask out gallery items from the SAME camera as query
         valid_mask = np.array([gc != q_cam for gc in g_cams])
         if not valid_mask.any():
             continue
@@ -110,15 +115,12 @@ def evaluate_reid(model, imgs, query_keys, gallery_keys, manifest, track_to_vid,
         order = np.argsort(-row_sim)
         matches = pos_mask[order]
 
-        # CMC ranks
         first_pos = np.where(matches)[0]
         if len(first_pos) > 0:
             rank = first_pos[0]
-            r1.append(1.0 if rank < 1 else 0.0)
-            r5.append(1.0 if rank < 5 else 0.0)
-            r10.append(1.0 if rank < 10 else 0.0)
-
-            # Average Precision (AP)
+            r1.append(float(rank < 1))
+            r5.append(float(rank < 5))
+            r10.append(float(rank < 10))
             n_pos = pos_mask.sum()
             cum_pos = np.cumsum(matches)
             precisions = cum_pos[matches] / (np.where(matches)[0] + 1)
@@ -165,11 +167,10 @@ def main():
     train_vids = [v for v in all_vids if not v.startswith(args.val_scene)]
     val_vids = [v for v in all_vids if v.startswith(args.val_scene)]
 
-    # Collect tracks
     train_keys = [k for v in train_vids for k in vid_to_tracks[v]]
     val_keys = [k for v in val_vids for k in vid_to_tracks[v]]
 
-    # For validation: split S02 cameras into query and gallery cameras
+    # validation: half of the held-out scene's cameras are queries, the other half the gallery
     val_cams = sorted({manifest[k]["cam"] for k in val_keys})
     mid = len(val_cams) // 2
     query_cams = set(val_cams[:mid])
@@ -178,12 +179,11 @@ def main():
     query_keys = [k for k in val_keys if manifest[k]["cam"] in query_cams]
     gallery_keys = [k for k in val_keys if manifest[k]["cam"] in gallery_cams]
 
-    print(f"Dataset summary:", flush=True)
+    print("Dataset summary:", flush=True)
     print(f"  Total matched tracks: {len(track_to_vid)} across {len(all_vids)} vehicle identities", flush=True)
     print(f"  Training: {len(train_keys)} tracks across {len(train_vids)} identities (scenes != {args.val_scene})", flush=True)
     print(f"  Validation Re-ID: {len(query_keys)} queries ({query_cams}) vs {len(gallery_keys)} gallery ({gallery_cams}) in {args.val_scene}", flush=True)
 
-    # Preload crop images
     def load_crops(k):
         return np.stack([np.asarray(Image.open(p).convert("RGB").resize((224, 224), Image.BICUBIC)) for p in manifest[k]["crops"]])
 
@@ -193,19 +193,11 @@ def main():
         imgs = dict(zip(all_keys, ex.map(load_crops, all_keys)))
     print(f"Loaded {sum(len(v) for v in imgs.values())} crops in {time.time() - t0:.1f}s", flush=True)
 
-    # Load baseline CLIP model
     model, tok = t2p.load(None, dev)
-    MEAN, STD = t2p.MEAN.to(dev), t2p.STD.to(dev)
-
-    def prep_batch(arr):
-        return (torch.from_numpy(arr).to(dev).permute(0, 3, 1, 2).float() / 255 - MEAN) / STD
-
-    # Evaluate zero-shot baseline
     print("\n--- Evaluating Zero-Shot Baseline ---", flush=True)
     zs_metrics = evaluate_reid(model, imgs, query_keys, gallery_keys, manifest, track_to_vid, dev)
     print(f"Zero-Shot Baseline on {args.val_scene}: Rank-1: {zs_metrics['Rank1']}% | Rank-5: {zs_metrics['Rank5']}% | Rank-10: {zs_metrics['Rank10']}% | mAP: {zs_metrics['mAP']}%", flush=True)
 
-    # Optimizer & LR Scheduler
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.2, betas=(0.9, 0.98), eps=1e-6)
     steps_per_epoch = max(1, len(train_vids) // args.batch)
     total_steps = steps_per_epoch * args.epochs
@@ -234,13 +226,12 @@ def main():
 
             for vid in batch_vids:
                 trk_list = vid_to_tracks[vid]
-                # Pick track 1
                 t1 = np.random.choice(trk_list)
                 crops1 = imgs[t1]
                 idx1 = np.random.randint(len(crops1))
                 crops_a.append(crops1[idx1])
 
-                # Pick track 2 (prefer different track/camera if available)
+                # second view from another track of the same vehicle when there is one
                 if len(trk_list) > 1:
                     t2 = np.random.choice([x for x in trk_list if x != t1])
                 else:
@@ -251,12 +242,10 @@ def main():
                     idx2 = (idx1 + 1) % len(crops1)
                 crops_b.append(crops2[idx2])
 
-                # Natural language description
-                desc = np.random.choice(manifest[t1]["nl"]) if manifest[t1]["nl"] else "a vehicle"
-                texts.append(desc)
+                texts.append(np.random.choice(manifest[t1]["nl"]) if manifest[t1]["nl"] else "a vehicle")
 
-            xa = prep_batch(np.stack(crops_a))
-            xb = prep_batch(np.stack(crops_b))
+            xa = prep(np.stack(crops_a), dev)
+            xb = prep(np.stack(crops_b), dev)
 
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(dev == "cuda")):
                 fa = t2p.img_feat(model, xa)
@@ -270,15 +259,8 @@ def main():
             scale = model.logit_scale.exp().clamp(max=100)
             labels = torch.arange(len(batch_vids), device=dev)
 
-            # 1. Image-to-Image Re-ID loss
-            sim_i2i = scale * (fa @ fb.T)
-            loss_i2i = (F.cross_entropy(sim_i2i, labels) + F.cross_entropy(sim_i2i.T, labels)) / 2
-
-            # 2. Image-to-Text loss
-            sim_i2t = scale * (fa @ ft.T)
-            loss_i2t = (F.cross_entropy(sim_i2t, labels) + F.cross_entropy(sim_i2t.T, labels)) / 2
-
-            # Combined Multi-Camera Re-ID objective
+            loss_i2i = contrastive_loss(scale * (fa @ fb.T), labels)
+            loss_i2t = contrastive_loss(scale * (fa @ ft.T), labels)
             loss = args.weight_i2i * loss_i2i + args.weight_i2t * loss_i2t
 
             opt.zero_grad(set_to_none=True)
@@ -291,7 +273,6 @@ def main():
             total_i2i += loss_i2i.item()
             total_i2t += loss_i2t.item()
 
-        # Validation at epoch end
         cur_loss = total_loss / steps_per_epoch
         cur_i2i = total_i2i / steps_per_epoch
         cur_i2t = total_i2t / steps_per_epoch
@@ -311,7 +292,6 @@ def main():
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             print(f"  --> New best model checkpoint (mAP={val_metrics['mAP']}%, R1={val_metrics['Rank1']}%)", flush=True)
 
-    # Save best checkpoint
     if best_state is not None:
         model.load_state_dict(best_state)
         print("\nLoaded best model state from training.", flush=True)

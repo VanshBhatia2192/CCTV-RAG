@@ -1,21 +1,16 @@
 import json, re, sys
 from pathlib import Path
 import numpy as np
+from src.gait.track_crops import MIN_N, W, windows as track_windows
 
 A = Path("data/raw/mevid/mevid-v1-annotation-data")
 OUT = Path("outputs/gait_prep"); OUT.mkdir(parents=True, exist_ok=True)
 RX = re.compile(r"^(\d{4})([A-Za-z0-9]{4})C(\d+)T(\d+)$")
-W, MIN_N = 64, 30
 split = sys.argv[1]
 K = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 
 def windows(n):
-    if n < MIN_N:
-        return []
-    if n <= W:
-        return [[0, n]]
-    k = min(K, n // W)
-    return [[int(s), int(s) + W] for s in np.linspace(0, n - W, k).round()]
+    return track_windows(n, K)
 
 info = np.rint(np.loadtxt(A / f"track_{split}_info.txt")).astype(int)
 names = (A / f"{split}_name.txt").read_text().split()

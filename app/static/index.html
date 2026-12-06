@@ -67,7 +67,7 @@ button { cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 [hidden] { display: none !important; }
 
-/* ------------------------------------------------------------- top bar */
+/* top bar */
 .nav {
   position: sticky; top: 0; z-index: 40; height: var(--nav-h);
   display: flex; align-items: center; gap: 16px; padding: 0 24px;
@@ -109,10 +109,10 @@ button { cursor: pointer; }
 }
 .count-badge.zero { background: var(--surface-3); color: var(--text-3); }
 
-/* ------------------------------------------------------------- layout */
+/* layout */
 .wrap { max-width: 1480px; margin: 0 auto; padding: 26px 24px 80px; }
 
-/* ------------------------------------------------------------- search console */
+/* search console */
 .console {
   background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 92%, var(--bg)));
   border: 1px solid var(--border); border-radius: var(--r-xl); padding: 18px; box-shadow: var(--shadow-sm);
@@ -161,7 +161,7 @@ button { cursor: pointer; }
 }
 .chip-btn:hover { color: var(--text); border-color: var(--accent-line); background: var(--accent-soft); }
 
-/* ------------------------------------------------------------- understood strip */
+/* understood strip */
 .understood {
   margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px;
   border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--surface);
@@ -186,7 +186,7 @@ button { cursor: pointer; }
 .alert.error { background: var(--miss-soft); border-color: var(--miss-line); }
 .alert.error .icon { color: var(--miss); }
 
-/* ------------------------------------------------------------- results bar */
+/* results bar */
 .resbar { margin: 26px 0 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .resbar h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; font-weight: 700; }
 .resbar .sub { color: var(--text-3); font-size: 12.5px; font-family: var(--mono); }
@@ -198,7 +198,7 @@ button { cursor: pointer; }
 .section-title .line { flex: 1; height: 1px; background: var(--border); }
 .section-title .why { font-weight: 500; color: var(--text-3); font-size: 12px; }
 
-/* ------------------------------------------------------------- cards */
+/* cards */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 14px; }
 .grid.wide { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .card {
@@ -289,7 +289,7 @@ button { cursor: pointer; }
 .tl-dot:hover, .tl-dot.selected { transform: scale(1.45); z-index: 2; }
 .tl-note { margin-top: 10px; font-size: 12px; color: var(--text-3); }
 
-/* ------------------------------------------------------------- inspector */
+/* inspector */
 .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.45); backdrop-filter: blur(2px); z-index: 60; opacity: 0; pointer-events: none; transition: opacity .25s; }
 .scrim.open { opacity: 1; pointer-events: auto; }
 .drawer {
@@ -346,7 +346,7 @@ button { cursor: pointer; }
   padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); font-size: 13px; font-weight: 600; box-shadow: var(--shadow); pointer-events: none; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* ------------------------------------------------------------- responsive */
+/* responsive */
 @media (max-width: 900px) {
   .sys .opt { display: none; }
 }
@@ -574,7 +574,7 @@ button { cursor: pointer; }
 
 <script>
 "use strict";
-/* ============================================================ helpers */
+/* helpers */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 function h(tag, props, ...kids) {
@@ -631,7 +631,7 @@ const SWATCH = { black: "#111", white: "#f5f5f5", gray: "#8c8c8c", silver: "#c0c
   purple: "#8e44ad", beige: "#d8c3a5", dark: "#2b2b2b", light: "#e8e8e8" };
 const KIND_ICON = { person: "person", vehicle: "car", incident: "bolt", any: "spark" };
 
-/* ============================================================ state */
+/* state */
 const S = {
   mode: "ask", results: [], data: null, sort: store.get("sort", "score"), view: store.get("view", "grid"),
   sel: -1, nav: [], reidCache: new Map(), tick: 0, pinned: store.get("evidence", []), ctrl: null, lastQuery: "", gpu: false,
@@ -655,7 +655,7 @@ const PLACEHOLDER = {
   incident: "Describe an event: what happens, who is involved…",
 };
 
-/* ============================================================ theme */
+/* theme */
 function applyThemeIcon() {
   const dark = document.documentElement.dataset.theme === "dark";
   $("#theme").replaceChildren(icon(dark ? "sun" : "moon"));
@@ -668,7 +668,7 @@ $("#theme").addEventListener("click", () => {
 });
 applyThemeIcon();
 
-/* ============================================================ modes + examples */
+/* modes + examples */
 function setMode(m, keepResults = false) {
   S.mode = m;
   $$(".mode").forEach(b => b.setAttribute("aria-selected", String(b.dataset.mode === m)));
@@ -708,7 +708,7 @@ function renderHome() {
       ...qs.map(q => h("button", { class: "chip-btn", type: "button", onclick: () => run(q) }, q)))))));
 }
 
-/* ============================================================ search */
+/* search */
 $("#search-form").addEventListener("submit", e => { e.preventDefault(); run($("#q").value); });
 $("#f-dataset").addEventListener("change", () => { fillCameras(); if (S.lastQuery) run(S.lastQuery); });
 $("#f-camera").addEventListener("change", () => { if (S.lastQuery) run(S.lastQuery); });
@@ -774,7 +774,7 @@ function normalizeScores() {
                                               : max ? Math.round(100 * (r.score || 0) / max) : null;
 }
 
-/* ============================================================ understood strip */
+/* understood strip */
 function tokenFor(c, neg) {
   const soft = !c.required && !neg;
   const cls = ["token", neg ? "neg" : "", soft ? "soft" : "", c.type === "text" ? "text" : ""].join(" ");
@@ -812,7 +812,7 @@ function renderUnderstood() {
   wrap.hidden = false;
 }
 
-/* ============================================================ results */
+/* results */
 function sorted(list) {
   const by = { score: (a, b) => (b._pct ?? 0) - (a._pct ?? 0) || a._i - b._i,
     "time-asc": (a, b) => (a.recorded_at || "").localeCompare(b.recorded_at || "") || a.start_s - b.start_s,
@@ -938,7 +938,7 @@ function attrChips(a) {
   return out;
 }
 
-/* ============================================================ timeline */
+/* timeline */
 function timeline() {
   const items = S.results.filter(r => r.recorded_at);
   const wrap = h("div", { class: "tl-wrap" });
@@ -981,7 +981,7 @@ function timeline() {
   return wrap;
 }
 
-/* ============================================================ inspector */
+/* inspector */
 const drawer = $("#drawer"), scrim = $("#scrim");
 let player = null, current = null, lastFocus = null;
 function releasePlayer() {
@@ -1241,7 +1241,7 @@ function vreidPanel(r) {
   return h("div", {}, h("div", { class: "reid-controls" }, sw("Within ±1 min", "st"), sw("Same color", "color"), status), grid);
 }
 
-/* ============================================================ evidence */
+/* evidence */
 const keyOf = r => `${r.kind}:${r.id}`;
 const isPinned = r => S.pinned.some(p => keyOf(p) === keyOf(r));
 function togglePin(r) {
@@ -1287,7 +1287,7 @@ function download(obj, name) {
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-/* ============================================================ keyboard */
+/* keyboard */
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.key === "Escape" && (drawer.classList.contains("open") || $("#evdrawer").classList.contains("open"))) { closeDrawers(); return; }
@@ -1300,7 +1300,7 @@ document.addEventListener("keydown", e => {
   }
 });
 
-/* ============================================================ status + filters */
+/* status + filters */
 function fillCameras() {
   const ds = $("#f-dataset").value, sel = $("#f-camera"), prev = sel.value;
   const cams = ds && S.camsByDs[ds] ? S.camsByDs[ds] : S.cams;
@@ -1333,7 +1333,7 @@ async function initStatus() {
   poll();
 }
 
-/* ============================================================ live webcam gait demo */
+/* live webcam gait demo */
 let wcPollTimer = null;
 function openWcDrawer() {
   $("#wcdrawer").classList.add("open");
@@ -1526,7 +1526,7 @@ $("#wc-calibrate").addEventListener("click", async () => {
   pollWcEvents();
 });
 
-/* ============================================================ boot */
+/* boot */
 evCount();
 setMode("ask");
 initStatus();

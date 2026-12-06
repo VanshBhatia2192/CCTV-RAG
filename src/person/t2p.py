@@ -54,8 +54,8 @@ def metrics(sim, qids, gids):
             continue
         r1 += hits[0] < 1; r5 += hits[0] < 5; r10 += hits[0] < 10
         aps.append(float(np.mean((np.arange(len(hits)) + 1) / (hits + 1))))
-    n = len(qids)
-    return {"R1": r1 / n, "R5": r5 / n, "R10": r10 / n, "mAP": float(np.mean(aps))}
+    n = max(len(qids), 1)
+    return {"R1": r1 / n, "R5": r5 / n, "R10": r10 / n, "mAP": float(np.mean(aps)) if aps else 0.0}
 
 @torch.no_grad()
 def evaluate(m, tok, rows, dev="cuda"):

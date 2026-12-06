@@ -88,7 +88,6 @@ def score(rank_fn, z, modes_of_impl, k):
             lat.append(time.time() - t)
             ranked = [x["track_row"] for x in r["results"] if x["track_row"] in gal]
             for split in ("all", "cc"):
-                same = [g for g in ranked if pid[g] == pid[q]]
                 junk = {g for g in ranked if pid[g] == pid[q] and (cam[g] == cam[q] or (split == "cc" and outfit[g] == outfit[q]))}
                 pos_all = [g for g in gal if pid[g] == pid[q] and cam[g] != cam[q] and not (split == "cc" and outfit[g] == outfit[q])]
                 if not pos_all:

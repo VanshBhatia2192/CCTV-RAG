@@ -1,5 +1,5 @@
 """Which box format does path_json use? Compare saved crops with crops cut from the chunk video under each format."""
-import json, sqlite3, sys
+import json, sqlite3
 from collections import Counter
 from pathlib import Path
 import cv2, numpy as np

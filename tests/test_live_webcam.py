@@ -1,7 +1,6 @@
 """Unit and integration tests for Live Webcam Gait Recognition Demo."""
 
 import numpy as np
-import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app

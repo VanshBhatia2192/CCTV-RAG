@@ -9,7 +9,7 @@ Also reports latency, how many candidates each version returns, and top-10 overl
 
     python eval/gait/eval_reid_live.py --branch ~/cctv-search-gait --main ~/cctv-search-ctx --n 60
 """
-import argparse, importlib.util, json, sqlite3, sys, time
+import argparse, json, sqlite3, sys, time
 from pathlib import Path
 import numpy as np
 
@@ -32,7 +32,7 @@ def continuation_pairs(db, n, seed=0):
     for r in rows:
         by_src.setdefault(r["source"], []).append(r)
     pairs = []
-    for src, rs in by_src.items():
+    for rs in by_src.values():
         ends = [r for r in rs if r["ce"] - r["end_s"] < 0.25]
         starts = [r for r in rs if r["start_s"] - r["cs"] < 0.25]
         for a in ends:
@@ -80,7 +80,7 @@ def main(a):
                 try:
                     kw = dict(k=a.k, mode=mode, same_camera=True)
                     r = mod.rank(q, **kw)
-                except Exception as e:
+                except Exception:
                     errs += 1; ranks.append(0); continue
                 lat.append(time.time() - t)
                 ids = [x["track_row"] for x in r["results"]]

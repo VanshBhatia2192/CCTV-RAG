@@ -1,9 +1,7 @@
 import torch
 from pathlib import Path
 from PIL import Image
-from src.common.clip import DEV
 from src.common.video import frames
-from src.incident import caption
 
 def _images(kind, c):
     if kind == "incident":

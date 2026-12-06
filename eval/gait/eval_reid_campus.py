@@ -13,7 +13,7 @@ is every labelled CAMPUS person track on other cameras. R@1 / R@5 / mAP per vari
 
     QDRANT_URL=http://localhost:6335 python -m eval.gait.eval_reid_campus [--api-queries 300]
 """
-import argparse, json, random, re, time
+import argparse, json, random, time
 from collections import Counter, defaultdict
 from pathlib import Path
 import numpy as np

@@ -19,7 +19,7 @@ v2:
 Workers write JSONL (outputs/captions_v2/<kind>/<shard>.jsonl, resumable); src.captions.v2_import loads it into SQLite.
     python -m src.captions.v2 --kind person --shard 0 --nshards 3 [--limit 200] [--ids-file ids.txt]
 """
-import argparse, json, os, re, sys, time
+import argparse, json, os, re, time
 from pathlib import Path
 import numpy as np
 import torch
@@ -73,7 +73,7 @@ where. Do not describe faces.""",
 }
 
 
-# ------------------------------------------------------------------ frames
+# frames
 def _border(cx, cy, h, w, W, H, m=4):
     return cx - w / 2 <= m or cy - h / 2 <= m or cx + w / 2 >= W - m or cy + h / 2 >= H - m
 
@@ -149,7 +149,7 @@ def window_images(path, rel_start, rel_end, n=8, max_side=768):
     return out
 
 
-# ------------------------------------------------------------------ model
+# model
 _M = _P = None
 
 
@@ -253,7 +253,7 @@ def parse_json(s):
     return None
 
 
-# ------------------------------------------------------------------ sentence from fields
+# sentence from fields
 _ECHO = re.compile(r"\|| e\.g\.|^e\.g\.|objects held|exact words|exact company|short phrase|short description|"
                    r"leave out|\bunknown\b|or null", re.I)
 
@@ -367,7 +367,7 @@ def describe(kind, batch, extra=None):
     return out
 
 
-# ------------------------------------------------------------------ worker
+# worker
 def rows_for(kind, shard, nshards, limit, ids=None):
     from src.index.sql_db import connect
     db = connect()
@@ -436,7 +436,7 @@ def main(a):
             except torch.cuda.OutOfMemoryError:
                 torch.cuda.empty_cache()
                 res = []
-                for (r, x), e in zip(keep, extra or [None] * len(keep)):
+                for (_, x), e in zip(keep, extra or [None] * len(keep)):
                     try:
                         res += describe(a.kind, [x], [e] if e else None)
                     except torch.cuda.OutOfMemoryError:

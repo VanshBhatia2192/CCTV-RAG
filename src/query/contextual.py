@@ -7,22 +7,11 @@
 Run from the project root:  python -m src.query.contextual "man in a red jacket with a backpack" [--llm] [--verify]
 """
 import argparse, json, re, time
-from pathlib import Path
 from src.captions import hybrid
 from src.query import plan as P, constraints as C
 
-FT = {"person": "models/finetuned/text2person/clip_t2p.pt", "vehicle": "models/finetuned/vehicle/clip_vehicle.pt"}
+mode_for, fusion_weights = hybrid.mode_for, hybrid.fusion_weights
 _CAMS = None
-
-
-def mode_for(kind):
-    return "hybrid_ft" if kind in FT and Path(FT[kind]).exists() else "hybrid"
-
-
-def fusion_weights(kind):
-    p = Path("configs/fusion.json")
-    w = json.load(open(p)).get(kind) if p.exists() else None
-    return tuple(w) if w else (1.0, 1.0, 1.0)
 
 
 def cameras():
