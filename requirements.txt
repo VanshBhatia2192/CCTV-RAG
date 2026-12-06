@@ -11,3 +11,9 @@ tqdm==4.70.1
 transformers==5.21.0
 ultralytics==8.4.191
 gradio
+fastapi
+uvicorn
+scipy
+httpx
+# optional: faster detection in the live webcam demo on Intel machines
+# openvino

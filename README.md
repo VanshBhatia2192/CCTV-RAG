@@ -21,7 +21,9 @@ This platform solves these core challenges through a multi-stage architecture:
 4. **Domain-Adapted Contrastive Search**: Fine-tuned CLIP ViT-B/32 models bridge the surveillance domain gap, lifting Text-to-Person Rank-1 retrieval from $8.25\%$ to **$50.70\%$**.
 5. **Clothing-Invariant Gait Recognition**: Fine-tuned DeepGaitV2 models extract $4,096$-dimensional gait representations from YOLOv8-seg silhouettes, beating appearance models by nearly **$4\times$** on cloth-changing Re-ID benchmarks.
 6. **Sub-Second Multi-Modal Search**: Reciprocal Rank Fusion (RRF) combines dense visual vectors, dense text vectors, and BM25 sparse search with kinematic/attribute boosting in **$<100\text{ ms}$**.
-7. **Full-Stack Application**: FastAPI backend and single-page web application featuring HTTP 206 chunk-relative video playback and interactive cross-camera Re-ID exploration.
+7. **Full-Stack Application**: FastAPI backend and single-page web application featuring HTTP 206 chunk-relative video playback and interactive cross-camera Re-ID exploration (people and vehicles).
+8. **Separate Datasets**: Three footage collections are indexed: MEVA (campus CCTV), AICITY (CityFlow traffic cameras) and CAMPUS (UCLA multi-view). With a dataset selected, search and re-ID only ever return footage from that dataset.
+9. **Live Webcam Gait Demo**: Enrolls people walking past a webcam and recognises them again by gait (and optionally appearance), with several people matched at once.
 
 ---
 
@@ -52,7 +54,7 @@ This platform solves these core challenges through a multi-stage architecture:
  │     │               │                                   │              │
  │     ▼               ▼                                   ▼              │
  │ Fine-Tuned CLIP  Fine-Tuned CLIP                     X-CLIP            │
- │ (clip_t2p.pt)    (clip_t2v.pt)                    (Incident Emb)       │
+ │ (clip_t2p.pt)  (clip_vehicle.pt)                  (Incident Emb)       │
  │     │               │                                   │              │
  │     ▼               │                                   │              │
  │ YOLOv8-Seg +        │                                   │              │
@@ -76,9 +78,10 @@ This platform solves these core challenges through a multi-stage architecture:
                        ▼
  ┌────────────────────────────────────────────────────────────────────────┐
  │                      APPLICATION LAYER                                 │
- │   • FastAPI REST APIs: /api/search, /api/reid, /api/clip               │
+ │   • FastAPI REST APIs: /api/ask, /api/search, /api/reid,               │
+ │     /api/reid/vehicle, /api/track/{id}/boxes, /api/clip, /api/webcam/* │
  │   • Video Streaming: HTTP Range (206 Partial Content)                  │
- │   • Web UI: Natural Language Search & Cross-Camera Re-ID Explorer      │
+ │   • Web UI: Search, Cross-Camera Re-ID Explorer, Live Webcam Gait Demo │
  └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -184,54 +187,50 @@ vehicle-type gate both lowered accuracy, and keeping one track per camera per 3 
 ```
 cctv-search/
 ├── app/                        # FastAPI Web Serving Layer
-│   ├── main.py                 # REST API & endpoints (/api/search, /api/reid, /api/clip)
-│   └── static/                 # Single-page web application frontend
-│       └── index.html          # Interactive search & Re-ID interface
-├── configs/                    # Pipeline & model configuration YAMLs
+│   ├── main.py                 # REST API (/api/ask, /api/search, /api/reid, /api/reid/vehicle, /api/clip, /api/webcam/*)
+│   └── static/
+│       └── index.html          # Single-page search, Re-ID and webcam demo interface
+├── configs/                    # Pipeline & model configuration
 │   ├── fusion.json             # Tuned RRF fusion weights (visual, text, lexical)
 │   ├── models.yaml             # Model paths & hyperparameter configs
 │   ├── paths.yaml              # Database and storage paths
-│   └── pipeline.yaml           # Chunking and ingestion parameters
+│   └── pipeline.yaml           # Chunking, ingestion and super-resolution parameters
 ├── eval/                       # Evaluation & Benchmark Harnesses
-│   ├── e2e/                    # End-to-end activity retrieval evaluations
-│   ├── gait/                   # MEVID gait evaluation & fusion scoring
-│   ├── person/                 # RSTPReid & pseudo-query evaluation scripts
+│   ├── captions/               # v1 vs v2 caption benchmark
+│   ├── e2e/                    # End-to-end activity retrieval & fusion tuning
+│   ├── gait/                   # MEVID / CAMPUS person re-ID and gait fusion scoring
+│   ├── person/                 # RSTPReid & pseudo-query evaluation
+│   ├── search/                 # Dataset isolation check, before/after query comparison, vector store comparison
+│   ├── sr/                     # Super-resolution evaluation and figures
+│   ├── vehicle/                # CityFlow vehicle re-ID evaluation
 │   └── latency_scaled.py       # Latency benchmarking suite
-├── scripts/                    # Cluster Execution & Operational Scripts
-│   ├── gpu_job.pbs             # PBS cluster batch script for GPU jobs
-│   ├── gpu_train.pbs           # PBS cluster batch script for model training
-│   ├── job_index_gait.sh       # Batched gait feature extraction & Qdrant indexing
-│   ├── job_t2p.sh              # Text-to-Person contrastive training job
-│   ├── job_t2v.sh              # Text-to-Vehicle contrastive training job
-│   ├── run_demo.sh             # Launch script for Qdrant and FastAPI web server
-│   ├── sync_up.sh              # Workstation-to-server sync utility
-│   └── sync_down.sh            # Server-to-workstation artifact sync utility
+├── scripts/                    # Cluster & operational scripts
+│   ├── hpc/                    # PBS jobs: GPU demo, dataset ingest, v2 captions, SR training, search comparison
+│   ├── ingest_dataset.py       # Add a folder of videos as a new dataset
+│   ├── run_demo.sh             # Start Qdrant and the FastAPI web server
+│   ├── job_*.sh, *.pbs         # Training, indexing and evaluation jobs
+│   └── sync_up.sh / sync_down.sh
 ├── src/                        # Core Python Package
-│   ├── captions/               # VLM captioning & hybrid search engine
-│   │   ├── caption_tracks.py   # Qwen2.5-VL tracklet caption generator
-│   │   ├── caption_windows.py  # Temporal activity captioning
-│   │   ├── hybrid.py           # Multi-modal RRF retrieval & attribute booster
-│   │   └── text_index.py       # Dense text embeddings & BM25 sparse index
+│   ├── captions/               # VLM captioning (v2.py) & hybrid RRF search engine (hybrid.py, text_index.py)
 │   ├── common/                 # Shared utilities (CLIP, video IO, kinematics)
-│   ├── gait/                   # Gait silhouette segmentation & DeepGaitV2 matching
-│   │   ├── index_gait.py       # Parallel silhouette extraction & gait indexing
-│   │   ├── og.py               # OpenGait model loader and feature extractor
-│   │   ├── reid.py             # Cross-camera appearance + gait fusion logic
-│   │   └── silhouettes.py      # Silhouette preprocessing & normalization
+│   ├── gait/                   # Silhouettes, DeepGaitV2 (og.py), person re-ID (reid.py), live webcam demo (live_webcam.py)
 │   ├── incident/               # Temporal incident windowing & X-CLIP encoding
-│   ├── index/                  # Database connectors (SQLite WAL + Qdrant)
+│   ├── index/                  # SQLite + Qdrant connectors, dataset separation (datasets.py), synchronised clock (clock.py)
 │   ├── ingest/                 # Video chunking & motion gate filtering
-│   ├── person/                 # Person detection, tracking & CLIP fine-tuning
-│   ├── query/                  # Query planner, per-requirement scoring, VLM verification
+│   ├── person/                 # Person detection, tracking & CLIP embedding
+│   ├── query/                  # Query planner, per-requirement scoring, VLM verification, de-duplication
 │   ├── scale/                  # Batch embedding & cluster scaling utilities
+│   ├── sr/                     # BasicVSR++ super-resolution (model + enhance)
 │   ├── ui/                     # Alternative Gradio interface
-│   └── vehicle/                # Vehicle representation & contrastive learning
+│   └── vehicle/                # Vehicle re-ID (reid.py), fine-tuned embeddings (embed_ft.py)
 ├── training/                   # Model Training Modules
-│   ├── person/                 # Text-to-Person InfoNCE training
-│   ├── vehicle/                # Text-to-Vehicle InfoNCE training
-│   └── gait/                   # DeepGaitV2 triplet fine-tuning
+│   ├── clip_finetune.py        # Shared CLIP InfoNCE fine-tuning loop
+│   ├── person/                 # Text-to-Person training
+│   ├── vehicle/                # Text-to-Vehicle and vehicle re-ID fine-tuning (CityFlow)
+│   ├── gait/                   # DeepGaitV2 fine-tuning
+│   └── sr/                     # MEVA training pairs & BasicVSR++ fine-tuning
+├── tests/                      # pytest suite
 ├── requirements.txt            # Python dependencies
-├── .gitignore                  # Git ignore rules
 └── README.md                   # Project documentation
 ```
 
@@ -247,8 +246,8 @@ cctv-search/
 ### 2. Environment Setup
 ```bash
 # Clone the repository
-git clone https://github.com/<your-username>/cctv-search.git
-cd cctv-search
+git clone https://github.com/VanshBhatia2192/CCTV-RAG.git
+cd CCTV-RAG
 
 # Create and activate virtual environment
 python3 -m venv .venv
@@ -281,6 +280,15 @@ bash scripts/hpc/demo_url.sh                                # waits until the ap
 ssh -N -L 8000:<gpu-node>:<port> hpc                        # on your laptop (exact line printed above)
 ```
 `SR_HOST=gpu01` pins a node, `NEED_MB` sets the minimum free GPU memory (default 24000), stop with `qdel <jobid>`.
+
+### 4. Live Webcam Gait Demo
+The **Live Gait** button in the UI opens the live demo (`src/gait/live_webcam.py`, routes under `/api/webcam/*`). It
+uses the camera of the machine running the app, so run the app locally for it. People are tracked with YOLOv8, their
+walking crops become silhouettes and a DeepGaitV2 gait vector (plus a CLIP appearance vector in `any` mode), and
+several people in view are matched to enrolled people at once (Hungarian assignment). Modes: `cloth_change` (gait
+only) and `any` (appearance + gait). Workflows: `auto` (enroll unknown, recognise known), `enroll`, `recognize`.
+Enrolled people are stored under their own `webcam_live` dataset, apart from the indexed footage. On Intel machines
+`pip install openvino` speeds up detection and segmentation; without it the PyTorch models are used.
 
 ---
 
@@ -330,6 +338,18 @@ rebuilds the text index; every step only picks up unfinished work, so a failed s
 bash scripts/hpc/ingest_aicity.sh      # ingest -> 4 v2 caption jobs -> import, chained with PBS dependencies
 ```
 The dataset filter in the UI scopes every retrieval channel (visual, caption text, BM25) to that dataset's ids.
+
+**Dataset separation.** Every chunk carries a dataset tag (`meva`, `aicity`, `campus`, ...). With a dataset
+selected, search returns only that dataset's footage, and person / vehicle re-ID never match across datasets
+(`src/index/datasets.py`). After changing any retrieval code, check it still holds:
+```bash
+QDRANT_URL=http://localhost:6335 python -m eval.search.check_dataset_isolation
+```
+
+A folder of videos can also be added directly:
+```bash
+python scripts/ingest_dataset.py --src /path/to/videos --dataset parking --kind all
+```
 
 Any other dataset goes in the same way with a list of recordings and camera names (unique across scenes):
 ```bash
@@ -400,6 +420,14 @@ python -m training.person.train --epochs 8
 # Fine-tune Text-to-Vehicle
 python -m training.vehicle.train --epochs 8
 ```
+The vehicle model used by the app (`models/finetuned/vehicle/clip_vehicle.pt`) is trained on CityFlow for
+cross-camera re-ID: an image-to-image loss across cameras plus an image-to-text loss so text search keeps working,
+with scene S02 held out. Then re-embed the vehicle index:
+```bash
+python -m training.vehicle.train_vehicle_reid --epochs 12     # report: outputs/reports/vehicle_reid_ft.json
+QDRANT_URL=http://localhost:6335 python -m src.vehicle.embed_ft --kind vehicle --collection vehicle_ft
+```
+`training/vehicle/finetune_clip.py` is the earlier text-only version (CityFlow-NL, report `vehicle_ft.json`).
 
 ### 6. Video Super-Resolution (BasicVSR++)
 BasicVSR++ (4x) in plain PyTorch (`src/sr/basicvsrpp.py`; deformable conv from `torchvision`, no mmcv build), fine-tuned from the official REDS4 checkpoint on MEVA. Training pairs are built by blurring, 4x downscaling, adding noise and H.264-compressing MEVA frames, with whole cameras held out for validation.
@@ -440,7 +468,9 @@ Set `sr.enabled: true` in `configs/pipeline.yaml` to enhance final search-result
 
 ---
 
-## 📄 License
+## 🧪 Tests
 
-This project is licensed under the Apache License 2.0. See the `LICENSE` file for details.
+```bash
+pytest tests
+```
 
