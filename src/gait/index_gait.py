@@ -4,7 +4,6 @@ re-read the chunk video, cut the track boxes, segment (YOLOv8-seg), run the fine
 import argparse, json, sqlite3, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import numpy as np
 from src.gait.silhouettes import norm64
 from src.gait.track_crops import read_crops, windows

@@ -1,4 +1,3 @@
-import numpy as np
 from src.common.video import frames
 from src.incident import embed as iembed
 

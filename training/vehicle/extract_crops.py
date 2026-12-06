@@ -1,6 +1,6 @@
 """CityFlow-NL: cut a few vehicle crops per training track out of the vdo.avi files (the img1/*.jpg frames are not on disk).
 Frame names are 1-based (000001.jpg = first frame); boxes are [x, y, w, h] with a top-left origin."""
-import argparse, json, os, re, sys
+import argparse, json, re
 from collections import Counter, defaultdict
 from multiprocessing import Pool
 from pathlib import Path

@@ -7,22 +7,15 @@ from src.incident import embed as iembed
 from src.captions import hybrid
 from src.query import parser, localize as loc, trim as tr
 
-FT = Path("models/finetuned/text2person/clip_t2p.pt")
-
-def _weights(kind):
-    p = Path("configs/fusion.json")
-    w = json.load(open(p)).get(kind) if p.exists() else None
-    return tuple(w) if w else (1.0, 1.0, 1.0)
-
 def search(query, rerank=False, use_llm=True, n_clips=3, ft=True):
     t0 = time.time(); T = {}
     db = connect()
     q = parser.parse(query, use_llm); kind, text = q["type"], q["text"]
     T["parse"] = time.time() - t0
-    mode = "hybrid_ft" if (kind in ("person", "vehicle") and ft and (FT if kind == "person" else Path("models/finetuned/vehicle/clip_vehicle.pt")).exists()) else "hybrid"
+    mode = hybrid.mode_for(kind) if ft else "hybrid"
     where = {"camera": q["camera"]} if q["camera"] else None
     t = time.time()
-    cands = hybrid.retrieve(kind, text, PIPE["retrieval"]["top_k"], mode, where, w=_weights(kind))
+    cands = hybrid.retrieve(kind, text, PIPE["retrieval"]["top_k"], mode, where, w=hybrid.fusion_weights(kind))
     T["retrieve"] = time.time() - t
     if rerank and cands:
         from src.query import rerank as rr

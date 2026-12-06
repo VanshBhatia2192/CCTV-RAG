@@ -132,7 +132,6 @@ def test_rare_caption_words_are_required_common_ones_soft():
 
 
 def test_caption_filter_finds_full_matches_and_respects_negation():
-    p = plan("person without a backpack")
     assert 1 not in CP.satisfying("person", plan("person in a red hoodie without a backpack"))
     assert CP.satisfying("person", plan("red jacket")) == [3]
 

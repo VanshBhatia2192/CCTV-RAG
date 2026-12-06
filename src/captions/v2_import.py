@@ -7,7 +7,7 @@ re-appended the way v1 did ("Motion: walking left."), since search uses it.
 Run on the login node with the demo stopped (Qdrant must be up for the text index):
     QDRANT_URL=http://localhost:6335 python -m src.captions.v2_import [--kinds person vehicle window] [--no-text-index]
 """
-import argparse, json, shutil, sqlite3
+import argparse, json, sqlite3
 from pathlib import Path
 from src.common.config import PATHS
 from src.captions.v2 import OUT, parse_json, sentence

@@ -21,7 +21,7 @@ from src.captions import text_index as TI
 RAW = Path("data/raw")
 
 
-# ---------------------------------------------------------------- retrieval
+# retrieval
 def rank_matrix(queries, captions):
     """RRF of BGE cosine and BM25 ranks -> score matrix [Q, G]."""
     from rank_bm25 import BM25Okapi
@@ -67,7 +67,7 @@ def first_hit_metrics(S, q_label, g_label, g_group):
             "MRR": round(float(np.mean([1 / x if x else 0 for x in r])), 3), "queries": len(r)}
 
 
-# ---------------------------------------------------------------- captioning both ways
+# captioning both ways
 def v1_caption(kind, ims_list, bs=12):
     """Old pipeline: native-size crops (thumbnail to 336, never enlarged) + old free-text prompt."""
     out = []
@@ -95,11 +95,11 @@ def enlarge(ims, kind):
                         im.width / (1.24 if kind == "person" else 1.16), kind) for im in ims]
 
 
-# ---------------------------------------------------------------- sets
+# sets
 def set_rstp(n, h):
     rows = [d for d in json.load(open(RAW / "rstpreid/data_captions.json")) if d["split"] == "test"]
     random.Random(0).shuffle(rows); rows = rows[:n]
-    nat, imgs, ids, qs, ql = [], [], [], [], []
+    nat, ids, qs, ql = [], [], [], []
     for d in rows:
         im = Image.open(RAW / "rstpreid/imgs" / d["img_path"]).convert("RGB")
         if h:

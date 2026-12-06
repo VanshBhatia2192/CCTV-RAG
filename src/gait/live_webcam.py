@@ -1,14 +1,12 @@
-"""Live Webcam Gait Recognition & Returning-Person Demo Engine.
+"""Live webcam gait demo: recognise a person who walks past the camera again.
 
-Captures frames from a webcam (or video file), tracks pedestrians in real time using
-YOLOv8 + ByteTrack, buffers full-body walking crops, extracts 64x64 silhouettes
-(src/gait/silhouettes.py) and 4096-d DeepGaitV2 embeddings (src/gait/og.py) plus
-optional 512-d CLIP appearance embeddings (src/common/clip.py / src/person/t2p.py),
-and matches against previously seen identities in the live session gallery.
+Frames from a webcam (or a video file) are tracked with YOLOv8, full-body walking crops of each track are buffered,
+turned into 64x64 silhouettes and a 4096-d DeepGaitV2 embedding (src/gait/og.py), optionally with a 512-d CLIP
+appearance embedding, and matched against the people already seen in this session.
 
-Supports two demo modes:
-- 'cloth_change': Gait Only (100% DeepGaitV2 silhouette biometrics, clothing-invariant)
-- 'any': Appearance + Gait Fused (CLIP appearance + DeepGaitV2 gait biometrics)
+Modes: 'cloth_change' matches on gait only (works when clothes change); 'any' fuses appearance (70%) and gait (30%).
+Workflows: 'auto' enrolls unknown people and recognises known ones, 'enroll' enrolls the next person (then switches
+to 'recognize'), 'recognize' never enrolls and reports unknown visitors.
 """
 
 import base64
@@ -37,6 +35,9 @@ WEBCAM_DATASET = "webcam_live"
 WEBCAM_ID_OFFSET = 9_000_000
 VALID_MODES = ("cloth_change", "any")
 VALID_WORKFLOWS = ("auto", "enroll", "recognize")
+NO_MATCH = 1e6   # cost of a track/person pair that may not be matched
+# box colours (OpenCV uses BGR)
+RED, GREEN, BLUE, AMBER, GREY = (90, 90, 230), (46, 204, 113), (245, 130, 30), (0, 180, 255), (120, 125, 135)
 
 
 @dataclass
@@ -51,10 +52,7 @@ class EnrolledPerson:
     last_silhouette_b64: Optional[str] = None
 
     def mean_gait(self) -> Optional[np.ndarray]:
-        if not self.gait_vecs:
-            return None
-        v = np.mean(self.gait_vecs, axis=0)
-        return v / (np.linalg.norm(v) + 1e-9)
+        return _unit_mean(self.gait_vecs)
 
     def best_gait_dist(self, vec: np.ndarray) -> Optional[float]:
         if not self.gait_vecs:
@@ -62,10 +60,31 @@ class EnrolledPerson:
         return min(float(np.linalg.norm(vec - v)) for v in self.gait_vecs)
 
     def mean_app(self) -> Optional[np.ndarray]:
-        if not self.app_vecs:
+        return _unit_mean(self.app_vecs)
+
+    def scores(self, gait_vec, app_vec, mode):
+        """(gait distance, gait similarity, appearance similarity, fused score) of a walk against this person.
+        Appearance and fused are None unless both sides have an appearance vector; fused only in 'any' mode."""
+        g_dist = self.best_gait_dist(gait_vec)
+        if g_dist is None:
             return None
-        v = np.mean(self.app_vecs, axis=0)
-        return v / (np.linalg.norm(v) + 1e-9)
+        ma = self.mean_app()
+        a_sim = float(np.dot(app_vec, ma)) if app_vec is not None and ma is not None else None
+        g_sim = gait_similarity(g_dist)
+        fused = 0.70 * max(0.0, a_sim) + 0.30 * g_sim if mode == "any" and a_sim is not None else None
+        return g_dist, g_sim, a_sim, fused
+
+
+def _unit_mean(vecs):
+    if not vecs:
+        return None
+    v = np.mean(vecs, axis=0)
+    return v / (np.linalg.norm(v) + 1e-9)
+
+
+def gait_similarity(dist):
+    """L2 distance between unit vectors (0..2) as a similarity in 0..1."""
+    return max(0.0, 1.0 - dist ** 2 / 2.0)
 
 
 @dataclass
@@ -85,7 +104,6 @@ class TrackBuffer:
     app_vec: Optional[np.ndarray] = None
     strip_b64: Optional[str] = None
     n_clean: int = 0
-    match_cost: float = float("inf")
 
 
 def _linear_sum_assignment(cost: np.ndarray) -> Tuple[List[int], List[int]]:
@@ -198,42 +216,34 @@ def _detect_intel_ov_device() -> Optional[str]:
     return None
 
 
+PRETRAINED = Path("models/pretrained")
+GAIT_CKPT = Path("models/finetuned/gait/deepgaitv2_gait3d_ft.pt")
+T2P_CKPT = Path("models/finetuned/text2person/clip_t2p.pt")
+
+
+def _first_existing(options, default):
+    """First (name, value) in options whose file exists under models/pretrained; default otherwise."""
+    for name, value in options:
+        if (PRETRAINED / name).exists():
+            return str(PRETRAINED / name), value
+    return default
+
+
 def _default_det_model(use_ov: bool = False) -> str:
-    if use_ov:
-        ov_dir = Path("models/pretrained/yolov8n_openvino_model")
-        if ov_dir.exists():
-            return str(ov_dir)
-    p = Path("models/pretrained/yolov8n.pt")
-    if p.exists():
-        return str(p)
-    pm = Path("models/pretrained/yolov8m.pt")
-    if pm.exists() and torch.cuda.is_available():
-        return str(pm)
-    return "yolov8n.pt"
+    options = [("yolov8n_openvino_model", None)] if use_ov else []
+    options.append(("yolov8n.pt", None))
+    if torch.cuda.is_available():
+        options.append(("yolov8m.pt", None))
+    return _first_existing(options, ("yolov8n.pt", None))[0]
 
 
 def _default_seg_model(use_ov: bool = False) -> Tuple[str, int]:
-    if use_ov:
-        ov_m = Path("models/pretrained/yolov8m-seg_openvino_model")
-        if ov_m.exists():
-            return str(ov_m), 480
-        ov_n = Path("models/pretrained/yolov8n-seg_openvino_model")
-        if ov_n.exists():
-            return str(ov_n), 320
-    pm = Path("models/pretrained/yolov8m-seg.pt")
-    if pm.exists() and torch.cuda.is_available():
-        return str(pm), 480
-    pn = Path("models/pretrained/yolov8n-seg.pt")
-    if pn.exists():
-        return str(pn), 320
-    return "yolov8n-seg.pt", 320
-
-
-def _default_gait_ckpt() -> Tuple[str, Optional[str]]:
-    ft = Path("models/finetuned/gait/deepgaitv2_gait3d_ft.pt")
-    if ft.exists():
-        return "deepgaitv2_gait3d", str(ft)
-    return "deepgaitv2_gait3d", None
+    """(model path, input size): the larger model at 480 px where it can run fast enough, else the nano at 320."""
+    options = [("yolov8m-seg_openvino_model", 480), ("yolov8n-seg_openvino_model", 320)] if use_ov else []
+    if torch.cuda.is_available():
+        options.append(("yolov8m-seg.pt", 480))
+    options.append(("yolov8n-seg.pt", 320))
+    return _first_existing(options, ("yolov8n-seg.pt", 320))
 
 
 class LiveGaitSession:
@@ -296,7 +306,6 @@ class LiveGaitSession:
         self._events: List[Dict] = []
         self._latest_jpeg: Optional[bytes] = None
         self._banner_text: str = "Waiting for a person to walk across the camera..."
-        self._banner_color: Tuple[int, int, int] = (200, 200, 200)
         self._banner_until: float = 0.0
         self._last_error: Optional[str] = None
         self._status_msg: str = "Idle"
@@ -344,7 +353,6 @@ class LiveGaitSession:
 
     def _ensure_models(self):
         if self._dev == "cpu":
-            # Optimize PyTorch intra-op threads for Intel Core Ultra multi-core CPU
             torch.set_num_threads(min(6, os.cpu_count() or 4))
             if self._ov_device is None:
                 self._ov_device = _detect_intel_ov_device()
@@ -355,8 +363,8 @@ class LiveGaitSession:
         if self._custom_embed_fn is None:
             if self._gait_model is None:
                 self._status_msg = "Loading DeepGaitV2..."
-                name, ckpt = _default_gait_ckpt()
-                self._gait_model, _ = og.load(name, self._dev, ckpt=ckpt)
+                ckpt = str(GAIT_CKPT) if GAIT_CKPT.exists() else None
+                self._gait_model, _ = og.load("deepgaitv2_gait3d", self._dev, ckpt=ckpt)
             if self._seg_model is None:
                 from ultralytics import YOLO
                 seg_path, seg_sz = _default_seg_model(use_ov=use_ov)
@@ -396,7 +404,7 @@ class LiveGaitSession:
                 areas = d.flatten(1).sum(1)
                 if len(areas) >= 2:
                     top2 = torch.topk(areas, 2).values
-                    # Skip crop if two people overlap significantly inside it
+                    # skip crops where a second person covers a large part
                     if float(top2[1]) >= 0.35 * float(top2[0]):
                         continue
                 k = int(areas.argmax())
@@ -436,14 +444,10 @@ class LiveGaitSession:
             from PIL import Image
             import torch.nn.functional as F
 
-            ft_ckpt = Path("models/finetuned/text2person/clip_t2p.pt")
-            if ft_ckpt.exists():
-                if self._t2p_model is None:
-                    from src.person import t2p
-                    m, _ = t2p.load(str(ft_ckpt), self._dev)
-                    m.eval()
-                    self._t2p_model = m
+            if T2P_CKPT.exists():
                 from src.person import t2p
+                if self._t2p_model is None:
+                    self._t2p_model = t2p.load(str(T2P_CKPT), self._dev)[0].eval()
                 xs = torch.stack([
                     t2p.prep(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)))
                     for im in sample_imgs
@@ -453,7 +457,7 @@ class LiveGaitSession:
                 v = F.normalize(F.normalize(feats, dim=-1).mean(0), dim=0).cpu().numpy()
                 return v.astype(np.float32)
 
-            # Fallback to base CLIP (auto-downloads ViT-B/32 if needed)
+            # no fine-tuned checkpoint: base CLIP
             from src.common import clip as cutil
             m, p = cutil._load()
             pils = [Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)) for im in sample_imgs]
@@ -492,6 +496,10 @@ class LiveGaitSession:
         except Exception as e:
             logger.warning(f"Could not upsert live webcam vector to Qdrant: {e}")
 
+    def _fused_gait_limit(self) -> float:
+        """In 'any' mode a match also needs a plausible gait distance, looser than the gait-only threshold."""
+        return max(self.gait_dist_threshold + 0.18, 0.75)
+
     def _match_or_enroll(
         self,
         track_id: int,
@@ -501,189 +509,109 @@ class LiveGaitSession:
         n_clean: int,
         flip_vec: Optional[np.ndarray] = None,
     ) -> Dict:
-        """Match gait (+ optional appearance) against enrolled session identities, or enroll a new ID."""
+        """Match a walk against the people seen so far: a returning person, an unknown visitor ('recognize'
+        workflow), or a new person to enroll."""
         now = time.time()
         best_pid = None
-        best_gait_dist = float("inf")
-        second_gait_dist = float("inf")
+        best_gait_dist = second_gait_dist = float("inf")
+        best_score = second_score = -1.0
         best_app_sim = None
-        best_score = -1.0
-        second_score = -1.0
         n_eligible = 0
 
         with self._lock:
-            mode = self.mode
-            workflow = self.workflow
-            # One physical person cannot occupy two different ByteTrack IDs in the same frame
+            mode, workflow = self.mode, self.workflow
+            # one person cannot be on two tracks in the same frame
             active_person_ids = {
-                b.assigned_person_id
-                for tid, b in self._buffers.items()
-                if tid != track_id
-                and b.assigned_person_id is not None
-                and (self._frame_idx - b.last_seen_frame) <= 2
+                b.assigned_person_id for tid, b in self._buffers.items()
+                if tid != track_id and b.assigned_person_id is not None and self._frame_idx - b.last_seen_frame <= 2
             }
             if workflow != "enroll":
                 for pid, person in self._enrolled.items():
-                    if pid in active_person_ids:
+                    sc = None if pid in active_person_ids else person.scores(gait_vec, app_vec, mode)
+                    if sc is None:
                         continue
-                    g_dist = person.best_gait_dist(gait_vec)
-                    if g_dist is None:
-                        continue
+                    g_dist, g_sim, a_sim, fused = sc
                     n_eligible += 1
-                    # Convert L2 distance on unit vectors (range [0, 2]) to similarity in [0, 1]
-                    g_sim = max(0.0, 1.0 - (g_dist ** 2) / 2.0)
-
-                    ma = person.mean_app()
-                    a_sim = float(np.dot(app_vec, ma)) if (app_vec is not None and ma is not None) else None
-
-                    if mode == "any" and a_sim is not None:
-                        fused = 0.70 * max(0.0, a_sim) + 0.30 * g_sim
+                    if fused is not None:
                         if fused > best_score:
-                            second_score = best_score
-                            second_gait_dist = best_gait_dist
-                            best_score = fused
-                            best_pid = pid
-                            best_gait_dist = g_dist
-                            best_app_sim = a_sim
+                            second_score, second_gait_dist = best_score, best_gait_dist
+                            best_score, best_pid, best_gait_dist, best_app_sim = fused, pid, g_dist, a_sim
                         elif fused > second_score:
                             second_score = fused
-                    else:
-                        if g_dist < best_gait_dist:
-                            second_gait_dist = best_gait_dist
-                            second_score = best_score
-                            best_gait_dist = g_dist
-                            best_score = g_sim
-                            best_pid = pid
-                            best_app_sim = a_sim
-                        elif g_dist < second_gait_dist:
-                            second_gait_dist = g_dist
+                    elif g_dist < best_gait_dist:
+                        second_gait_dist, second_score = best_gait_dist, best_score
+                        best_gait_dist, best_score, best_pid, best_app_sim = g_dist, g_sim, pid, a_sim
+                    elif g_dist < second_gait_dist:
+                        second_gait_dist = g_dist
 
+            # a match must pass the threshold and clearly beat the runner-up
             is_match = False
             if workflow != "enroll" and best_pid is not None:
                 if mode == "any" and best_app_sim is not None:
-                    # Require both high fused score AND plausible gait distance + ambiguity margin
-                    max_gait = max(self.gait_dist_threshold + 0.18, 0.75)
-                    margin_ok = (n_eligible < 2) or ((best_score - second_score) >= 0.03)
-                    is_match = (best_score >= self.fused_score_threshold) and (best_gait_dist <= max_gait) and margin_ok
+                    margin_ok = n_eligible < 2 or best_score - second_score >= 0.03
+                    is_match = (best_score >= self.fused_score_threshold and best_gait_dist <= self._fused_gait_limit()
+                                and margin_ok)
                 else:
-                    margin_ok = (n_eligible < 2) or ((second_gait_dist - best_gait_dist) >= 0.04)
-                    is_match = (best_gait_dist <= self.gait_dist_threshold) and margin_ok
+                    margin_ok = n_eligible < 2 or second_gait_dist - best_gait_dist >= 0.04
+                    is_match = best_gait_dist <= self.gait_dist_threshold and margin_ok
 
-            if is_match and best_pid is not None:
+            event = dict(
+                event_id=len(self._events) + 1, timestamp=now, track_id=track_id, mode=mode, workflow=workflow,
+                gait_distance=None if best_pid is None else round(best_gait_dist, 3),
+                gait_similarity=None if best_pid is None else round(gait_similarity(best_gait_dist), 3),
+                appearance_similarity=None if best_app_sim is None else round(best_app_sim, 3),
+                confidence_pct=None, n_clean_frames=n_clean, silhouette_strip=strip_b64,
+            )
+            closest_label = self._enrolled[best_pid].label if best_pid is not None else None
+            if is_match:
                 person = self._enrolled[best_pid]
                 prior_visits = person.visit_count
                 person.visit_count += 1
                 person.last_seen = now
-                # Protect prototypes from poisoning: only refine in 'auto' mode on high-confidence matches
+                # only confident matches in 'auto' add a prototype, so a wrong match cannot poison the gallery
                 if workflow == "auto" and len(person.gait_vecs) < 3 and best_gait_dist <= 0.85 * self.gait_dist_threshold:
                     person.gait_vecs.append(gait_vec)
                     if app_vec is not None:
                         person.app_vecs.append(app_vec)
                 if strip_b64:
                     person.last_silhouette_b64 = strip_b64
-
-                event = {
-                    "event_id": len(self._events) + 1,
-                    "timestamp": now,
-                    "track_id": track_id,
-                    "person_id": person.person_id,
-                    "label": person.label,
-                    "returning": True,
-                    "unknown": False,
-                    "visit_count": person.visit_count,
-                    "prior_visits": prior_visits,
-                    "message": f"{person.label} has already come {prior_visits} time(s) before!",
-                    "mode": mode,
-                    "workflow": workflow,
-                    "gait_distance": round(best_gait_dist, 3),
-                    "gait_similarity": round(max(0.0, 1.0 - (best_gait_dist ** 2) / 2.0), 3),
-                    "appearance_similarity": None if best_app_sim is None else round(best_app_sim, 3),
-                    "confidence_pct": round(min(99.0, max(5.0, best_score * 100.0)), 1),
-                    "n_clean_frames": n_clean,
-                    "silhouette_strip": strip_b64,
-                }
-                self._banner_text = f"RETURNING: {person.label} — Already visited {prior_visits}x before!"
-                self._banner_color = (60, 220, 100)  # Green BGR
-                self._banner_until = now + 6.0
+                event.update(person_id=person.person_id, label=person.label, returning=True, unknown=False,
+                             visit_count=person.visit_count, prior_visits=prior_visits,
+                             message=f"{person.label} has already come {prior_visits} time(s) before!",
+                             confidence_pct=round(min(99.0, max(5.0, best_score * 100.0)), 1))
+                self._show_banner(f"RETURNING: {person.label} — Already visited {prior_visits}x before!", now + 6.0)
             elif workflow == "recognize":
-                # Do NOT mint phantom IDs in Recognize mode; flag as Unknown Visitor
-                closest_label = self._enrolled[best_pid].label if best_pid is not None else None
-                event = {
-                    "event_id": len(self._events) + 1,
-                    "timestamp": now,
-                    "track_id": track_id,
-                    "person_id": None,
-                    "label": "Unknown Visitor",
-                    "returning": False,
-                    "unknown": True,
-                    "visit_count": 0,
-                    "prior_visits": 0,
-                    "message": f"Unknown Visitor (did not match {len(self._enrolled)} enrolled IDs)",
-                    "mode": mode,
-                    "workflow": workflow,
-                    "closest_label": closest_label,
-                    "gait_distance": None if best_pid is None else round(best_gait_dist, 3),
-                    "gait_similarity": None if best_pid is None else round(max(0.0, 1.0 - (best_gait_dist ** 2) / 2.0), 3),
-                    "appearance_similarity": None if best_app_sim is None else round(best_app_sim, 3),
-                    "confidence_pct": None,
-                    "n_clean_frames": n_clean,
-                    "silhouette_strip": strip_b64,
-                }
-                self._banner_text = "UNKNOWN VISITOR: No match in enrolled gallery"
-                self._banner_color = (90, 90, 230)
-                self._banner_until = now + 4.0
+                # recognize never enrolls: report an unknown visitor instead
+                event.update(person_id=None, label="Unknown Visitor", returning=False, unknown=True, visit_count=0,
+                             prior_visits=0, closest_label=closest_label,
+                             message=f"Unknown Visitor (did not match {len(self._enrolled)} enrolled IDs)")
+                self._show_banner("UNKNOWN VISITOR: No match in enrolled gallery", now + 4.0)
             else:
                 pid = self._next_person_id
                 self._next_person_id += 1
-                label = self._next_name if self._next_name else f"Person #{pid}"
+                label = self._next_name or f"Person #{pid}"
                 self._next_name = None
-                init_vecs = [gait_vec] + ([flip_vec] if flip_vec is not None else [])
-                person = EnrolledPerson(
-                    person_id=pid,
-                    label=label,
-                    gait_vecs=init_vecs,
+                self._enrolled[pid] = EnrolledPerson(
+                    person_id=pid, label=label,
+                    gait_vecs=[gait_vec] + ([flip_vec] if flip_vec is not None else []),
                     app_vecs=[app_vec] if app_vec is not None else [],
-                    visit_count=1,
-                    first_seen=now,
-                    last_seen=now,
-                    last_silhouette_b64=strip_b64,
+                    first_seen=now, last_seen=now, last_silhouette_b64=strip_b64,
                 )
-                self._enrolled[pid] = person
-                closest_label = self._enrolled[best_pid].label if best_pid is not None else None
                 if workflow == "enroll":
-                    # Automatically switch to Recognize mode after enrolling a named person
-                    self.workflow = "recognize"
-                event = {
-                    "event_id": len(self._events) + 1,
-                    "timestamp": now,
-                    "track_id": track_id,
-                    "person_id": pid,
-                    "label": label,
-                    "returning": False,
-                    "unknown": False,
-                    "visit_count": 1,
-                    "prior_visits": 0,
-                    "message": f"New identity captured & enrolled: {label}",
-                    "mode": mode,
-                    "workflow": workflow,
-                    "closest_label": closest_label,
-                    "gait_distance": None if best_pid is None else round(best_gait_dist, 3),
-                    "gait_similarity": None if best_pid is None else round(max(0.0, 1.0 - (best_gait_dist ** 2) / 2.0), 3),
-                    "appearance_similarity": None if best_app_sim is None else round(best_app_sim, 3),
-                    "confidence_pct": None,
-                    "n_clean_frames": n_clean,
-                    "silhouette_strip": strip_b64,
-                }
-                self._banner_text = f"NEW SUBJECT: {label} gait signature enrolled"
-                self._banner_color = (255, 180, 50)  # Blue-ish BGR
-                self._banner_until = now + 5.0
+                    self.workflow = "recognize"   # after enrolling the named person, recognise from now on
+                event.update(person_id=pid, label=label, returning=False, unknown=False, visit_count=1, prior_visits=0,
+                             closest_label=closest_label, message=f"New identity captured & enrolled: {label}")
+                self._show_banner(f"NEW SUBJECT: {label} gait signature enrolled", now + 5.0)
 
             self._events.insert(0, event)
-            self._events = self._events[:50]
+            del self._events[50:]
 
-        if event.get("person_id") is not None:
+        if event["person_id"] is not None:
             self._upsert_qdrant(gait_vec, app_vec, event["person_id"], n_clean)
         return event
+
+    def _show_banner(self, text: str, until: float):
+        self._banner_text, self._banner_until = text, until
 
     def _has_walking_motion(self, buf: TrackBuffer) -> bool:
         """Require actual walking displacement across the buffer so standing still isn't enrolled as gait."""
@@ -733,67 +661,44 @@ class LiveGaitSession:
         self._embed_queue.put((buf, crops_snap))
 
     def _reconcile_assignments(self):
-        """Solve global 1-to-1 Hungarian assignment across all active tracks in the frame."""
+        """Assign people to all visible tracks at once (Hungarian, one person per track), so two or three people in
+        the frame never take each other's IDs."""
         with self._lock:
             if self.workflow == "enroll" or not self._enrolled:
                 return
-            active_bufs = [
-                b for b in self._buffers.values()
-                if b.gait_vec is not None and (self._frame_idx - b.last_seen_frame) <= 4
-            ]
+            active_bufs = [b for b in self._buffers.values()
+                           if b.gait_vec is not None and self._frame_idx - b.last_seen_frame <= 4]
             if len(active_bufs) < 2:
                 return
-
-            pids = sorted(self._enrolled.keys())
-            n_tr, n_id = len(active_bufs), len(pids)
-            INF = 1e6
-            cost = np.full((n_tr, n_id), INF, dtype=np.float64)
-            mode = self.mode
-
+            pids = sorted(self._enrolled)
+            cost = np.full((len(active_bufs), len(pids)), NO_MATCH, dtype=np.float64)
             for i, b in enumerate(active_bufs):
                 for j, pid in enumerate(pids):
-                    person = self._enrolled[pid]
-                    g_dist = person.best_gait_dist(b.gait_vec)
-                    if g_dist is None:
+                    sc = self._enrolled[pid].scores(b.gait_vec, b.app_vec, self.mode)
+                    if sc is None:
                         continue
-                    g_sim = max(0.0, 1.0 - (g_dist ** 2) / 2.0)
-                    ma = person.mean_app()
-                    a_sim = float(np.dot(b.app_vec, ma)) if (b.app_vec is not None and ma is not None) else None
-
-                    if mode == "any" and a_sim is not None:
-                        fused = 0.70 * max(0.0, a_sim) + 0.30 * g_sim
-                        max_gait = max(self.gait_dist_threshold + 0.18, 0.75)
-                        if fused >= self.fused_score_threshold and g_dist <= max_gait:
-                            c = 1.0 - fused
-                            if b.assigned_person_id == pid:
-                                c -= 0.03  # Hysteresis bonus to avoid flicker
-                            cost[i, j] = c
+                    g_dist, _, _, fused = sc
+                    if fused is not None:
+                        if fused < self.fused_score_threshold or g_dist > self._fused_gait_limit():
+                            continue
+                        c = 1.0 - fused
+                    elif g_dist <= self.gait_dist_threshold:
+                        c = g_dist
                     else:
-                        if g_dist <= self.gait_dist_threshold:
-                            c = g_dist
-                            if b.assigned_person_id == pid:
-                                c -= 0.03  # Hysteresis bonus
-                            cost[i, j] = c
+                        continue
+                    if b.assigned_person_id == pid:
+                        c -= 0.03   # small bonus for keeping the current ID, so labels do not flicker
+                    cost[i, j] = c
 
-            rows, cols = _linear_sum_assignment(cost)
-            assigned_map = {}
-            for i, j in zip(rows, cols):
-                if cost[i, j] < 1e5:
-                    assigned_map[i] = (pids[j], float(cost[i, j]))
-
+            assigned = {i: pids[j] for i, j in zip(*_linear_sum_assignment(cost)) if cost[i, j] < NO_MATCH}
             for i, b in enumerate(active_bufs):
-                if i in assigned_map:
-                    pid, cval = assigned_map[i]
-                    if b.assigned_person_id != pid:
-                        b.assigned_person_id = pid
-                        b.assigned_returning = True
-                        b.assigned_unknown = False
-                        b.match_cost = cval
+                if i in assigned:
+                    if b.assigned_person_id != assigned[i]:
+                        b.assigned_person_id = assigned[i]
+                        b.assigned_returning, b.assigned_unknown = True, False
                 elif self.workflow == "recognize":
                     b.assigned_person_id = None
-                    b.assigned_returning = False
-                    b.assigned_unknown = True
-                    b.match_cost = float("inf")
+                    b.assigned_returning, b.assigned_unknown = False, True
 
     def _run_finalize(self, buf: TrackBuffer, crops_snap: List[np.ndarray]):
         gait_vec, flip_vec, strip_b64, n_clean = self._extract_gait_embedding(crops_snap)
@@ -812,7 +717,6 @@ class LiveGaitSession:
         buf.assigned_person_id = event["person_id"]
         buf.assigned_returning = event["returning"]
         buf.assigned_unknown = bool(event.get("unknown", False))
-        # Re-solve globally across all active tracks so 2-3+ people never steal each other's IDs
         self._reconcile_assignments()
 
     def _is_full_body(self, x1: int, y1: int, x2: int, y2: int, w: int, h: int) -> bool:
@@ -858,8 +762,7 @@ class LiveGaitSession:
             boxes = results[0].boxes.xyxy.cpu().numpy()
             tids = results[0].boxes.id.int().cpu().tolist()
 
-            # Single-target lock only when explicitly enrolling a named person;
-            # in 'recognize' or 'auto' mode, track and identify all visible people simultaneously!
+            # enrolling records one person (the largest full-body track); the other workflows handle everyone
             if self.workflow == "enroll" and self._active_lock_tid is None:
                 best_area = -1
                 best_tid = None
@@ -894,7 +797,7 @@ class LiveGaitSession:
                         buf.crops.append(crop)
                         buf.centers.append(((x1 + x2) / 2.0, (y1 + y2) / 2.0, float(y2 - y1)))
 
-                # Trigger checkpoint embedding, plus 1 rolling refinement window if still walking cleanly
+                # embed once enough walking frames are buffered; 'recognize' re-checks once with a longer window
                 has_motion = self._has_walking_motion(buf)
                 refine_target = min(64, self.checkpoint_frames + 16)
                 if is_target and not buf.embed_pending and has_motion:
@@ -906,37 +809,36 @@ class LiveGaitSession:
                         buf.refined = True
                         self._finalize_track(buf)
                 elif is_target and not buf.embedded_once and not has_motion and len(buf.crops) >= self.checkpoint_frames:
-                    # Sliding window: drop oldest frame so standing still never fills a static signature
+                    # standing still: drop the oldest frame so a static pose never becomes a gait signature
                     buf.crops.pop(0)
                     if buf.centers:
                         buf.centers.pop(0)
 
-                # Draw bbox & high-contrast filled label pill
                 if buf.assigned_unknown:
-                    color = (90, 90, 230)        # Red-ish BGR
+                    color = RED
                     tag = f"UNKNOWN VISITOR (Track #{tid})"
                 elif buf.assigned_person_id is not None:
                     p = self._enrolled.get(buf.assigned_person_id)
                     plabel = p.label if p else f"Person #{buf.assigned_person_id}"
                     id_tag = f"{plabel} [ID #{buf.assigned_person_id}]" if plabel != f"Person #{buf.assigned_person_id}" else plabel
                     if buf.assigned_returning:
-                        color = (46, 204, 113)   # Bright Green BGR
+                        color = GREEN
                         vc = p.visit_count if p else 2
                         tag = f"RE-ID MATCH: {id_tag} (Visit #{vc})"
                     else:
-                        color = (245, 130, 30)   # Bright Blue BGR
+                        color = BLUE
                         tag = f"NEW ID: {id_tag} (Enrolled)"
                 elif not full_body:
-                    color = (120, 125, 135)      # Dim Grey BGR
+                    color = GREY
                     tag = f"TRACK #{tid} (Not full body - step back)"
                 elif occluded:
-                    color = (120, 125, 135)      # Dim Grey BGR
+                    color = GREY
                     tag = f"TRACK #{tid} (Occluded - pausing)"
                 elif buf.embed_pending:
-                    color = (0, 180, 255)
+                    color = AMBER
                     tag = f"IDENTIFYING #{tid}..." if self.workflow == "recognize" else f"ANALYZING #{tid}..."
                 elif is_target:
-                    color = (0, 180, 255)        # Amber/Orange BGR
+                    color = AMBER
                     if len(buf.crops) >= self.min_clean_frames and not has_motion:
                         tag = f"TRACK #{tid} (Standstill - walk across)"
                     elif self.workflow == "recognize":
@@ -944,7 +846,7 @@ class LiveGaitSession:
                     else:
                         tag = f"RECORDING GAIT #{tid} ({len(buf.crops)}/{self.checkpoint_frames})"
                 else:
-                    color = (130, 135, 145)      # Dim Grey BGR (waiting turn in enroll mode)
+                    color = GREY   # waiting for its turn while another person is enrolled
                     tag = f"TRACK #{tid} (Waiting)"
 
                 cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 3 if (is_target or buf.assigned_person_id is not None) else 1)
@@ -953,7 +855,7 @@ class LiveGaitSession:
                 cv2.rectangle(annotated, (x1, pill_y1), (min(w, x1 + tw + 14), pill_y1 + th + 10), color, -1)
                 cv2.putText(annotated, tag, (x1 + 7, pill_y1 + th + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (15, 15, 15), 2)
 
-        # Finalize any tracks that exited the frame
+        # tracks that left the frame: embed what they recorded, then forget them
         for tid in list(self._buffers.keys()):
             if tid in active_ids:
                 continue
@@ -966,7 +868,7 @@ class LiveGaitSession:
                     self._active_lock_tid = None
                 del self._buffers[tid]
 
-        # Draw high-contrast top status banner synchronized with currently visible tracks
+        # status banner across the top of the frame
         now = time.time()
         lock_buf = self._buffers.get(self._active_lock_tid) if self._active_lock_tid is not None else None
         scanning_bufs = [
@@ -984,7 +886,6 @@ class LiveGaitSession:
             bg = (0, 130, 220)
             fg = (255, 255, 255)
         elif visible_assigned:
-            # Reflect ALL recognized/enrolled people currently on screen
             parts = []
             any_ret = False
             any_new = False

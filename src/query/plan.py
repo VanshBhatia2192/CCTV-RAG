@@ -436,7 +436,7 @@ def describe(p):
     return f'{who}: ' + ", ".join(parts) if parts else who
 
 
-# ---------------------------------------------------------------- LLM planner (same schema)
+# LLM planner (same schema)
 SYS = """You turn a CCTV video search query into JSON. Reply with JSON only, no prose:
 {"kind": "person|vehicle|incident|any",
  "text": "short visual description to embed, no camera or time words",

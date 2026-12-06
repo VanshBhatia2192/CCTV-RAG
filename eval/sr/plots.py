@@ -114,7 +114,7 @@ def fig_bars(items, key, label, out, name):
     names = [i[0] for i in items]; vals = [i[1] for i in items]
     fig, ax = plt.subplots(figsize=(max(7.5, 1.9 * len(items) + 1.5), 5.2))
     bars = ax.bar(names, vals, color=[i[2] for i in items], width=0.55, edgecolor=SURF, linewidth=2)
-    for b, (_, _, c, h) in zip(bars, items):
+    for b, (_, _, _, h) in zip(bars, items):
         if h:
             b.set_hatch(h); b.set_edgecolor(SURF)
     lo = min(vals) - (max(vals) - min(vals)) * 1.2
