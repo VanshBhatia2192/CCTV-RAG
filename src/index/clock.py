@@ -4,6 +4,8 @@ clock(source, offset_s) -> (domain, seconds) or None
   * MEVA-style file names with a timestamp (2018-03-07.17-00-00....): ("wall", epoch seconds)
   * CityFlow / AI City layout (.../S05/c010/vdo.avi with cam_timestamp/S05.txt next to the scene folders):
     ("scene:S05", per-camera offset + position in the video), the official synchronisation
+  * any other recording whose folder holds cam_offsets.txt ("<file stem> <offset seconds>" per line): one
+    synchronised clock per folder, ("scene:<folder>", offset + position), e.g. CAMPUS scenes (offsets 0)
   * anything else: None (no shared clock; time cannot be compared across cameras)
 Two sightings are comparable only when their domains are equal.
 """
@@ -21,6 +23,19 @@ def _offsets(root, scene):
     f = Path(root) / "cam_timestamp" / f"{scene}.txt"
     if not f.exists():
         return {}
+    out = {}
+    for line in open(f):
+        parts = line.split()
+        if len(parts) >= 2:
+            out[parts[0]] = float(parts[1])
+    return out
+
+
+@lru_cache(maxsize=None)
+def _folder_offsets(folder):
+    f = Path(folder) / "cam_offsets.txt"
+    if not f.exists():
+        return None
     out = {}
     for line in open(f):
         parts = line.split()
@@ -47,6 +62,10 @@ def clock(source, offset_s=0.0):
         if root:
             scene, cam = m.groups()
             return f"scene:{scene}", _offsets(root, scene).get(cam, 0.0) + float(offset_s or 0.0)
+    p = Path(source)
+    off = _folder_offsets(str(p.parent))
+    if off is not None and p.stem in off:
+        return f"scene:{p.parent}", off[p.stem] + float(offset_s or 0.0)
     return None
 
 
