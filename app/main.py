@@ -486,43 +486,9 @@ def window_thumb(wid: int):
 
 
 def _ensure_web_playable(path: Path) -> Path:
-    """Ensure the video file is an MP4 playable by web browsers (Chrome/Safari/Firefox).
-    If it's an .avi (like raw MEVID recordings), fast-remux it without re-encoding
-    (-c copy -movflags +faststart) into an .mp4 cache in outputs/web_videos/ (< 0.8s).
-    """
-    if path.suffix.lower() == ".mp4":
-        return path
-    
-    out_dir = Path("outputs/web_videos")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_mp4 = out_dir / (path.stem + ".mp4")
-    if out_mp4.exists() and out_mp4.stat().st_size > 0:
-        return out_mp4
-        
-    import shutil, subprocess
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        for p in ("/home/vansh.122433/.conda/envs/cctv/bin/ffmpeg", "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
-            if Path(p).exists():
-                ffmpeg_bin = p
-                break
-    if not ffmpeg_bin:
-        return path
-
-    try:
-        subprocess.run([
-            ffmpeg_bin, "-y", "-loglevel", "error",
-            "-i", str(path),
-            "-c", "copy",
-            "-movflags", "+faststart",
-            str(out_mp4)
-        ], check=True, timeout=25)
-        if out_mp4.exists() and out_mp4.stat().st_size > 0:
-            return out_mp4
-    except Exception as e:
-        print(f"⚠️ [Web Remux] Could not remux {path} to MP4: {e}")
-        
-    return path
+    """Browser-playable MP4 of a source recording (stream copy for H.264, re-encode otherwise; see src/common/webvideo)."""
+    from src.common import webvideo
+    return webvideo.ensure(path)
 
 
 _DIMS = {}
