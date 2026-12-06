@@ -331,6 +331,18 @@ bash scripts/hpc/ingest_aicity.sh      # ingest -> 4 v2 caption jobs -> import, 
 ```
 The dataset filter in the UI scopes every retrieval channel (visual, caption text, BM25) to that dataset's ids.
 
+Any other dataset goes in the same way with a list of recordings and camera names (unique across scenes):
+```bash
+# one line per recording: "<video path><TAB><camera name>"
+bash scripts/hpc/ingest_dataset.sh campus outputs/ingest_lists/campus.tsv
+```
+If a folder's recordings are synchronised, a `cam_offsets.txt` in it (`<file stem> <offset seconds>` per line) gives
+them one clock, so cross-camera re-ID can compare times (`src/index/clock.py`). The UCLA CAMPUS multi-view set
+(4 scenes × 4 synchronised 1080p cameras, ~46 min) was added this way in about 25 minutes: 2,092 people, 722
+vehicles, 449 scenes. Person re-ID scored against its cross-view identity labels (`eval/gait/eval_reid_campus.py`,
+1,919 labelled tracks): R@1 81.7, R@5 93.0, mAP 51.0. A time window hurts people (mAP 42.5 at ±60 s, 6.6 at
+0 s: they linger for minutes), so unlike vehicle re-ID, person re-ID uses none.
+
 **Vector store.** Qdrant stays. ResonanceDB was evaluated as a replacement (`src/index/resonance.py`,
 `scripts/resonance_sync.py`, `eval/search/compare_backends.py`; enable with `VECTOR_BACKEND=resonance`). On our
 real-valued embeddings it ranks exactly like cosine: identical MEVID re-ID scores (app_ft R1 44.7 / mAP 15.8 on both)

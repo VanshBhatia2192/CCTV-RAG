@@ -23,3 +23,13 @@ def test_footage_without_a_shared_clock_is_not_comparable():
     assert CK.gap(("wall", 0, 10), ("scene:S02", 0, 10)) is None
     assert CK.gap(("wall", 0, 10), ("wall", 40, 50)) == 30           # 30 s between the end of one and the start of the other
     assert CK.gap(("wall", 0, 10), ("wall", 5, 20)) == 0             # overlapping
+
+
+def test_folder_with_cam_offsets_is_one_synchronised_clock(tmp_path):
+    scene = tmp_path / "CAMPUS" / "Garden1"
+    scene.mkdir(parents=True)
+    (scene / "cam_offsets.txt").write_text("view-HC2 0\nview-HC3 0.5\n")
+    a = CK.clock(str(scene / "view-HC2.mp4"), 10.0)
+    b = CK.clock(str(scene / "view-HC3.mp4"), 10.0)
+    assert a[0] == b[0] == f"scene:{scene}" and a[1] == 10.0 and b[1] == 10.5
+    assert CK.clock(str(scene / "view-XX9.mp4"), 1.0) is None          # not listed: no shared clock
