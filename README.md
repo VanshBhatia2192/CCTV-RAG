@@ -453,7 +453,7 @@ python -m src.sr.enhance in.mp4 out.mp4
 ```
 It uses an NVIDIA GPU automatically if CUDA is available, otherwise the CPU. On CPU it is slow (about 7 s per 1920 px output frame on an Apple M-series laptop, so roughly 30 min for a 10 s clip at 30 fps): use short clips, or lower `sr.in_width` in `configs/pipeline.yaml` (output is 4x the input width). `sr.tta: 8` gives the best quality (+0.15 dB) but is 8x slower. If the fine-tuned file is missing, the code falls back to the REDS4 pretrained model and prints a warning; that model is worse than bicubic on CCTV.
 
-Set `sr.enabled: true` in `configs/pipeline.yaml` to enhance final search-result clips (`src/query/trim.py`). The default data settings give ~280 train sequences of 50 frames (~14k frames) from 5 videos per camera; on one H100 30k iterations should take roughly 4–7 h.
+Set `sr.enabled: true` in `configs/pipeline.yaml` to enhance the result clips of the command-line search (`python -m src.query.search "a person in a red jacket"`, which trims clips in `src/query/trim.py`). The web app streams the original footage and does not apply super-resolution. The default data settings give ~280 train sequences of 50 frames (~14k frames) from 5 videos per camera; on one H100 30k iterations should take roughly 4–7 h.
 
 ---
 
